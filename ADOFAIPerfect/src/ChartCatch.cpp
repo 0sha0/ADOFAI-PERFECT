@@ -355,7 +355,7 @@ static void DrawCatchNumber(ImDrawList* dl, float x, float y, float hgt, int val
     }
 }
 
-void DrawCatchOverlay()
+void DrawCatchOverlay(double clock)
 {
     CheatState::Status st;
     GameBridge::GetStatusSnapshot(&st);
@@ -381,14 +381,19 @@ void DrawCatchOverlay()
 
     const float u = gh / 1080.f;
     const int   speed = std::max(1, ModeSettingGet(5, 1));
-    const int   offMs = ModeSettingGet(5, 2);
     const float fallTime = 4.6f / (float)speed;
-    const double clock = RenderClockOff(offMs);
 
     const float cx = gw * 0.5f;
     const float judgeY = gh * 0.82f;
     const float pxPerSec = judgeY / fallTime;
     const float rainW = std::max(24.f * u, gw * 0.030f);
+    const float plateW = gw * (float)CatchPlateWMil() / 1000.f;
+    const float plateH = std::min(plateW * 0.25f, 48.f * u);
+    const bool hitEffects = GlobalSettingGet(28) != 0;
+    const bool judgePop = GlobalSettingGet(29) != 0;
+    const bool upHide = ModeSettingGet(5, 5) != 0;
+    const bool downHide = ModeSettingGet(5, 6) != 0;
+    const int boardAlpha = std::clamp(GlobalSettingGet(30), 0, 255);
 
     // ---- 雨快照（提前取，供自动/宏驱动接盘）----
     static std::vector<CatchRender> s_snap;
@@ -416,9 +421,9 @@ void DrawCatchOverlay()
     ImDrawList* dl = ImGui::GetWindowDrawList();
 
     // ---- 背景：轻压暗（保留游戏画面），底部接盘带 ----
-    dl->AddRectFilled(ImVec2(0.f, 0.f), ImVec2(gw, gh), IM_COL32(6, 9, 14, 120));
+    dl->AddRectFilled(ImVec2(0.f, 0.f), ImVec2(gw, gh), IM_COL32(6, 9, 14, boardAlpha / 2));
     const float bandTop = judgeY - 46.f * u;
-    dl->AddRectFilled(ImVec2(0.f, bandTop), ImVec2(gw, gh), IM_COL32(10, 14, 20, 170));
+    dl->AddRectFilled(ImVec2(0.f, bandTop), ImVec2(gw, gh), IM_COL32(10, 14, 20, boardAlpha));
     // 无轨：不画任何分区刻度（CATCH 没有轨道/键位分区）
     // 判定线
     if (s_ct.line.tex)
@@ -432,7 +437,7 @@ void DrawCatchOverlay()
 
     // ---- 接盘落点柔光（跟着接盘走，无轨、无分区）----
     {
-        const float zw = gw * 0.10f;
+        const float zw = plateW * 0.6f;
         const float zx = s_catX * gw;
         dl->AddRectFilled(ImVec2(zx - zw, bandTop), ImVec2(zx + zw, gh),
                           IM_COL32(90, 220, 255, 26), 4.f * u);
@@ -449,7 +454,13 @@ void DrawCatchOverlay()
         if (nr.state != 0) continue;                   // 已命中/已漏：不再画活雨
         const float nx = nr.x * gw;
         const float ny = judgeY - (float)dtc * pxPerSec;
-        const ImU32 col = IM_COL32(255, 255, 255, 235);
+        const float distance = judgeY - ny;
+        float visible = 1.f;
+        if (upHide) visible *= std::clamp((judgeY * 0.42f - distance) / (judgeY * 0.16f), 0.f, 1.f);
+        if (downHide) visible *= std::clamp(distance / (judgeY * 0.16f), 0.f, 1.f);
+        const int noteAlpha = (int)(235.f * visible);
+        if (noteAlpha <= 0) continue;
+        const ImU32 col = IM_COL32(255, 255, 255, noteAlpha);
         if (s_ct.note.tex)
         {
             const float hw = rainW, hh = rainW;
@@ -458,8 +469,8 @@ void DrawCatchOverlay()
         }
         else
         {
-            dl->AddCircleFilled(ImVec2(nx, ny), rainW * 0.42f, IM_COL32(255, 120, 140, 240), 24);
-            dl->AddCircle(ImVec2(nx, ny), rainW * 0.42f, IM_COL32(255, 240, 240, 230), 24, 2.f * u);
+            dl->AddCircleFilled(ImVec2(nx, ny), rainW * 0.5f, IM_COL32(255, 120, 140, noteAlpha), 24);
+            dl->AddCircle(ImVec2(nx, ny), rainW * 0.5f, IM_COL32(255, 240, 240, noteAlpha), 24, 2.f * u);
         }
         // 长按：向上拉一条长条（该连的不散）
         if (nr.hold > 0.f)
@@ -467,18 +478,16 @@ void DrawCatchOverlay()
             const float hh2 = (float)nr.hold * pxPerSec;
             dl->AddRectFilled(ImVec2(nx - rainW * 0.22f, ny - hh2),
                               ImVec2(nx + rainW * 0.22f, ny),
-                              IM_COL32(255, 210, 220, 150), rainW * 0.22f);
+                              IM_COL32(255, 210, 220, (int)(150.f * visible)), rainW * 0.22f);
         }
     }
     (void)hitN;
 
     // ---- 接盘 ----
     const float catX = s_catX * gw;
-    const float plateW = std::max(120.f * u, gw * 0.16f);
-    const float plateH = plateW * 0.42f;
     {
         const float px0 = catX - plateW * 0.5f, px1 = catX + plateW * 0.5f;
-        const float py0 = judgeY - plateH * 0.42f, py1 = judgeY + plateH * 0.58f;
+        const float py0 = judgeY + rainW * 0.5f, py1 = py0 + plateH;
         if (s_ct.plate.tex)
             DrawCTex(dl, s_ct.plate, ImVec2(px0, py0), ImVec2(px1, py1), IM_COL32(255, 255, 255, 255));
         else
@@ -499,21 +508,35 @@ void DrawCatchOverlay()
         const int   alpha = (int)(255.f * aa);
         const float jx = CatchFxX() * gw;   // 无轨：打击特效落在"被接/漏掉的那滴雨"的横向落点
         const int   fr = std::min(23, (int)(kk * 24.f));
-        if (hitN > 0 && s_ct.hit[fr].tex)
+        if (hitEffects && jk < 3 && hitN > 0 && s_ct.hit[fr].tex)
         {
             const float hs = plateW * (0.85f + 0.5f * kk);
             DrawCTex(dl, s_ct.hit[fr], ImVec2(jx - hs * 0.5f, judgeY - hs * 0.5f),
                      ImVec2(jx + hs * 0.5f, judgeY + hs * 0.5f), IM_COL32(255, 255, 255, alpha));
         }
-        if (s_ct.judge[jk].tex && jage < 0.30)
+        else if (hitEffects && jk < 3)
+        {
+            dl->AddCircle(ImVec2(jx, judgeY), rainW * (0.5f + kk),
+                          IM_COL32(120, 235, 255, alpha), 32, std::max(1.f, 3.f * u * aa));
+        }
+        if (judgePop && s_ct.judge[jk].tex && jage < 0.30)
         {
             const float jw = 210.f * u * (1.06f - 0.20f * kk);
             const float jh = jw * 0.48f;
             DrawCTex(dl, s_ct.judge[jk], ImVec2(cx - jw * 0.5f, judgeY - jh - 96.f * u),
                      ImVec2(cx + jw * 0.5f, judgeY - 96.f * u), IM_COL32(255, 255, 255, alpha));
         }
+        else if (judgePop && jage < 0.30)
+        {
+            const char* grade = jk == 0 ? "MARVELOUS" : (jk == 1 ? "PERFECT" : (jk == 2 ? "GOOD" : "MISS"));
+            ImGui::PushFont(nullptr, 30.f * u);
+            const ImVec2 size = ImGui::CalcTextSize(grade);
+            DrawTextShadow(dl, ImVec2(cx - size.x * 0.5f, judgeY - 110.f * u),
+                           jk == 3 ? IM_COL32(255, 110, 130, alpha) : IM_COL32(170, 235, 255, alpha), grade);
+            ImGui::PopFont();
+        }
         // 快 / 慢（GOOD 与 MISS 时显示）：符号与发布给背景打歌引擎的方向严格一致
-        if ((jk == 2 || jk == 3) && jage < 0.34)
+        if (judgePop && (jk == 2 || jk == 3) && jage < 0.34)
         {
             const int   dir  = CatchLastDir();
             const char* dtx  = I18N::Tr(dir > 0 ? I18N::LBL_CATCH_SLOW : I18N::LBL_CATCH_FAST);

@@ -1,6 +1,7 @@
 #include "GameDetour.h"
 #include "GameBridge.h"
 #include "Chart4K.h"
+#include "ChartCore.h"
 #include "MonoApi.h"
 #include "CheatState.h"
 #include "Log.h"
@@ -9,6 +10,8 @@
 #include <windows.h>
 #include <detours/detours.h>
 #include <chrono>
+#include <algorithm>
+#include <cmath>
 
 // Mono JIT 后的原生调用约定 = MS x64：rcx=this, rdx=string
 typedef void(__fastcall* DieByHitbox_t)(void* self, void* failMessage);
@@ -248,9 +251,9 @@ namespace GameDetour
     // 逆向证据（Assembly-CSharp 反编译，scrController.cs / scrPlayer.cs / scrPlanet.cs）：
     //   scrController.Update → (StateEngine) PlayerControl_Update
     //     if (!AsyncInputManager.isActive) foreach (scrPlayer p) p.Simulated_PlayerControl_Update()
-    //   scrPlayer.Simulated_PlayerControl_Update(ulong? targetTick)
+    //   scrPlayer.Simulated_PlayerControl_Update(long? targetTick)
     //     → HitAutoFloors → ValidInputWasTriggered/CountValidKeysPressed → keyTimes
-    //     → UpdateHoldKeys → scrPlayer.Hit(bool isAuto)
+    //     → UpdateHoldKeys → scrPlayer.Hit(long? hitTick, bool isAuto)
     //   scrPlayer.Hit() → chosenPlanet.cachedAngle = angle
     //     → scrPlanet.SwitchChosen() → scrMisc.GetHitMargin(cachedAngle, targetExitAngle,
     //        isCW, bpm*speed, pitch, marginScale) → player.marginTracker.AddHit(...)
@@ -263,16 +266,18 @@ namespace GameDetour
     //   长条（holdLength > -1）由"长条结束时刻再按一次"完成（与游戏自带 auto 的
     //   OttoHoldHit 完全一致：判定期望跨过 targetExitAngle 时再次 Hit）。
     // ============================================================
-    typedef bool(__fastcall* FireHit_t)(void* self, int32_t isAuto);
     typedef void(__fastcall* SimUpdate_t)(void* self, void* a, void* b);
-    typedef void(__fastcall* CtrlUpdate_t)(void* self);
+    typedef void(__fastcall* StateUpdate_t)(void* self);
+    typedef void(__fastcall* RefreshAngles_t)(void* self);
 
-    static FireHit_t   g_fireHit = nullptr;
+    static void*       g_fireHit = nullptr;
+    static RefreshAngles_t g_refreshAngles = nullptr;
     static SimUpdate_t g_origSimUpdate = nullptr;
     static void*       g_simUpdateTarget = nullptr;
-    static CtrlUpdate_t g_origCtrlUpdate = nullptr;
-    static void*       g_ctrlUpdateTarget = nullptr;
+    static StateUpdate_t g_origStateUpdate = nullptr;
+    static void*       g_stateUpdateTarget = nullptr;
     static bool        g_inputAttached = false;
+    static bool        g_stateHookAttached = false;
     static std::atomic<bool> g_inputSettled{ false };
     static std::atomic<bool> g_inputDetachReq{ false };
     static std::atomic<bool> g_inputDetachedFlag{ true };
@@ -281,6 +286,8 @@ namespace GameDetour
     struct FireRt
     {
         int    floorSeq = -1;
+        void*  nextFloor = nullptr;
+        int    lastTap = -1;
         int    tries = 0;
         int    logged = 0;
         double targetDeg = 0.0;
@@ -302,6 +309,11 @@ namespace GameDetour
         GameBridge::FireCtx c;
         if (!GameBridge::ReadFireCtx(&c) || !c.ok || c.player != self)
             return;
+        if (g_refreshAngles && c.planet && c.inControl && !c.paused)
+        {
+            g_refreshAngles(c.planet);
+            if (!GameBridge::ReadFireCtx(&c) || !c.ok) return;
+        }
         if (!c.gameworld || c.paused || !c.inControl || !c.hasNext ||
             c.floorIndex < 0 || c.crotchet <= 0.0)
         {
@@ -309,28 +321,31 @@ namespace GameDetour
             return;
         }
 
-        double nowMs = FireNowMs();
-        double dt = (g_fireRt.lastCallMs > 0.0) ? (nowMs - g_fireRt.lastCallMs) : 16.0;
-        g_fireRt.lastCallMs = nowMs;
-        if (dt < 0.5) dt = 0.5;
-        if (dt > 100.0) dt = 100.0;
-
         const double degPerMs = 180.0 * c.speed / (c.crotchet * 1000.0);
-        if (c.floorIndex != g_fireRt.floorSeq)
+        if (c.floorIndex != g_fireRt.floorSeq || c.nextFloor != g_fireRt.nextFloor)
         {
             g_fireRt.floorSeq = c.floorIndex;
+            g_fireRt.nextFloor = c.nextFloor;
+            g_fireRt.lastTap = -1;
             g_fireRt.tries = 0;
-            g_fireRt.targetDeg = Chart4K::MacroTimingOffsetMs(90.0) * degPerMs;
+            double counted = 0.0, perfect = 0.0, pure = 0.0;
+            if (!GameBridge::ReadNativeHitWindows(c, &counted, &perfect, &pure))
+            {
+                g_fireRt.floorSeq = -1;
+                return;
+            }
+            const double windowMs = counted / degPerMs;
+            g_fireRt.targetDeg = Chart4K::MacroTimingOffsetMs(windowMs) * degPerMs;
+            g_fireRt.targetDeg = std::clamp(g_fireRt.targetDeg, -counted * 0.9, counted * 0.9);
         }
-        if (g_fireRt.tries >= 4 || !g_fireHit)
+        if (g_fireRt.lastTap == c.tapsCompleted || !g_fireHit)
             return;
 
-        // 触发阈值：目标角误差 - 半帧量化补偿（命中落在 [本帧, 下帧) 之间，平均晚 dt/2）
-        const double thr = g_fireRt.targetDeg - 0.5 * dt * degPerMs;
-        if (c.errDeg >= thr)
+        if (c.errDeg >= g_fireRt.targetDeg)
         {
+            g_fireRt.lastTap = c.tapsCompleted;
             g_fireRt.tries++;
-            const bool okHit = g_fireHit(self, 0);
+            const bool okHit = GameBridge::ApplyMacroHit(c, g_fireRt.targetDeg);
             if (g_fireRt.logged < 16)
             {
                 g_fireRt.logged++;
@@ -341,22 +356,15 @@ namespace GameDetour
         }
     }
 
-    // ============================================================
-    // CATCH 专用背景打歌引擎（独立算法：与"冰与火宏"不共用状态 / 参数 / 随机源）
-    //
-    //   CATCH 覆盖层每判一个音就把"归一化目标偏差"按歌曲时刻发布出来
-    //   （Chart4K::CatchPlayTargetFrac）。这里按同一个原生入口打背景那首原关：
-    //     · 归一化单位 = 背景"计数窗(Counted)"半宽（60° × marginScale）；
-    //       MARV 0.20 / PERFECT 0.42 / GOOD 0.88 / MISS 1.60（符号 = 慢/快）；
-    //       → 背景分别吃到 Perfect / Perfect / VeryEarly·VeryLate / TooEarly·TooLate，
-    //         即 CATCH 判什么，冰与火本体就判什么（含"快/慢"方向）。
-    //   自带拟人抖动（每砖抽一次，±5ms），不读宏模式的精准度 / 拟人度设置。
-    // ============================================================
     struct CatchPlayRt
     {
         int      floorSeq   = -1;
         int      tries      = 0;
         int      logged     = 0;
+        void*    nextFloor  = nullptr;
+        bool     missApplied = false;
+        double   appliedNote = -1e9;
+        int      appliedTap = -1;
         double   targetDeg  = 0.0;
         double   jitMs      = 0.0;     // 本砖的拟人抖动（每砖抽一次）
         double   lastCallMs = 0.0;
@@ -369,10 +377,17 @@ namespace GameDetour
         GameBridge::FireCtx c;
         if (!GameBridge::ReadFireCtx(&c) || !c.ok || c.player != self)
             return;
+        if (g_refreshAngles && c.planet && c.inControl && !c.paused)
+        {
+            g_refreshAngles(c.planet);
+            if (!GameBridge::ReadFireCtx(&c) || !c.ok) return;
+        }
         if (!c.gameworld || c.paused || !c.inControl || !c.hasNext ||
             c.floorIndex < 0 || c.crotchet <= 0.0)
         {
             g_catchRt.floorSeq = -1;      // 不在打歌中：复位
+            g_catchRt.nextFloor = nullptr;
+            g_catchRt.lastCallMs = 0.0;
             return;
         }
 
@@ -383,9 +398,13 @@ namespace GameDetour
         if (dt > 100.0) dt = 100.0;
         const double degPerMs = 180.0 * c.speed / (c.crotchet * 1000.0);
 
-        if (c.floorIndex != g_catchRt.floorSeq)
+        if (c.floorIndex != g_catchRt.floorSeq || c.nextFloor != g_catchRt.nextFloor)
         {
             g_catchRt.floorSeq = c.floorIndex;
+            g_catchRt.nextFloor = c.nextFloor;
+            g_catchRt.missApplied = false;
+            g_catchRt.appliedNote = -1e9;
+            g_catchRt.appliedTap = -1;
             g_catchRt.tries = 0;
             g_catchRt.jit = g_catchRt.jit * 1664525u + 1013904223u;   // 每砖一次拟人抖动
             // 每砖最多 ±3ms，且**只在非完美档生效**（见下 targetDeg）：
@@ -396,36 +415,50 @@ namespace GameDetour
                               * ((double)Chart4K::AssistJitterGet() / 100.0);
         }
 
-        // CATCH 的判定偏差（按当前歌曲时刻取最近一条）；没拿到就按 0（当成完美接住）
-        double tgtFrac = 0.0;
-        const bool hasTgt = Chart4K::CatchPlayTargetFrac(Chart4K::ApiSongTime(), &tgtFrac);
-        // 判定偏差带入比例：CATCH 用页面「打歌精准度」；OSU 固定 100%（300/50/MISS 直接映射）。
+        Chart4K::AssistTarget target;
+        const auto targetState = c.nextMidSpin || c.nextAuto
+            ? Chart4K::AssistTargetState::Skipped
+            : Chart4K::AssistPlayTargetForFloor(c.nextTime, c.nextPitchTime, c.tapsCompleted, &target);
+        if (targetState == Chart4K::AssistTargetState::Pending || g_catchRt.missApplied) return;
+        if (targetState == Chart4K::AssistTargetState::Judged &&
+            target.time == g_catchRt.appliedNote && g_catchRt.appliedTap == c.tapsCompleted) return;
+        if (targetState == Chart4K::AssistTargetState::Skipped &&
+            g_catchRt.appliedTap == c.tapsCompleted) return;
+        const double tgtFrac = target.fraction;
+        if (target.grouped) target.tapEnd = c.nextTapsNeeded;
         const double scale = (double)Chart4K::AssistPlayAccGet() / 100.0;
-        // 背景原关的"计数窗"半宽（度）：60° × marginScale（marginScale 取自原生砖块）
-        const double marginScale = (c.marginScale > 0.01 && c.marginScale < 100.0) ? c.marginScale : 1.0;
-        const double cntDeg = 60.0 * marginScale;
-        // 只有"非完美档"（≈0.88 = CATCH GOOD / OSU 50，1.60 = MISS）才加拟人抖动；
-        // MARV(0.20)/PERFECT(0.42) 不加。
-        const bool jitterable = hasTgt && fabs(tgtFrac) >= 0.80;
-        g_catchRt.targetDeg = (hasTgt ? tgtFrac * scale * cntDeg : 0.0)
-                              + (jitterable ? g_catchRt.jitMs * degPerMs : 0.0);
-
-        if (g_catchRt.tries >= 4 || !g_fireHit)
-        {
-            return;
-        }
-
-        const double thr = g_catchRt.targetDeg - 0.5 * dt * degPerMs;
+        const double thr = -0.5 * dt * degPerMs;
         if (c.errDeg >= thr)
         {
-            g_catchRt.tries++;
-            const bool okHit = g_fireHit(self, 0);
+            bool okHit = false;
+            if (targetState == Chart4K::AssistTargetState::Judged)
+                g_catchRt.appliedNote = target.time;
+            g_catchRt.appliedTap = c.tapsCompleted;
+            for (int tap = 0; tap < 32; tap++)
+            {
+                GameBridge::FireCtx current;
+                if (!GameBridge::ReadFireCtx(&current) || !current.ok ||
+                    current.nextFloor != c.nextFloor || !current.inControl || current.paused)
+                    break;
+                if (!GameBridge::ApplyAssistHit(current, tgtFrac, g_catchRt.jitMs / 3.0 * scale, scale))
+                    break;
+                okHit = true;
+                if (fabs(tgtFrac) >= 1.5)
+                {
+                    g_catchRt.missApplied = true;
+                    break;
+                }
+                GameBridge::FireCtx after;
+                if (!GameBridge::ReadFireCtx(&after) || !after.ok ||
+                    after.nextFloor != c.nextFloor || after.tapsCompleted >= target.tapEnd ||
+                    after.tapsCompleted <= current.tapsCompleted)
+                    break;
+            }
             if (g_catchRt.logged < 24)
             {
                 g_catchRt.logged++;
-                Log::Printf("[catch-hit] floor=%d err=%.2fdeg target=%+.3f*%0.0fdeg(%.1fdeg) got=%d hit=%d",
-                            c.floorIndex, c.errDeg, (hasTgt ? tgtFrac * scale : 0.0), cntDeg,
-                            g_catchRt.targetDeg, (int)hasTgt, okHit ? 1 : 0);
+                Log::Printf("[assist-hit] floor=%d note=%.6f grade=%+.2f matched=%d hit=%d",
+                            c.floorIndex, c.nextTime, tgtFrac, (int)targetState, okHit ? 1 : 0);
             }
         }
     }
@@ -436,21 +469,26 @@ namespace GameDetour
             GameBridge::TickCheatsFast();
         if (!CheatState::GameQuitting.load(std::memory_order_relaxed))
         {
-            // CATCH / OSU 必须用自己的打歌引擎（覆盖层每判一个音就把目标偏差发布给背景原关）。
-            // 若让"冰与火宏"抢在前面，背景会被通用宏按固定 90ms 偏移代打，CATCH/OSU 的判定就
-            // 完全同步不到背景（表现为"CATCH 全 PERFECT 但宏断掉 / OSU 不生效"）。故优先 CATCH/OSU。
-            if      (Chart4K::CatchAssistEnabled())      CatchPlayFrame(self);   // CATCH / OSU 专用打歌引擎（优先）
-            else if (Chart4K::FireMacroEnabled())        FireMacroFrame(self);   // 冰与火宏（原生关卡）
+            if (Chart4K::CatchAssistEnabled() || Chart4K::FireMacroEnabled())
+            {
+                GameBridge::FireCtx c;
+                if (GameBridge::ReadFireCtx(&c) && c.ok && c.player == self && c.gameworld &&
+                    c.inControl && !c.paused)
+                    return;
+            }
         }
         if (g_origSimUpdate)
             g_origSimUpdate(self, a, b);
     }
 
-    // scrController.Update：任何状态下每帧都会跑。
-    // 宏模式用它跳过 "Press to start" 的真实输入等待（写 levelWasSkipped），
-    // 否则纯宏（人不按键）永远停在 States.Start，代打无从触发。
-    static void HK_ControllerUpdate(void* self)
+    static void HK_StateEngineUpdate(void* self)
     {
+        GameBridge::FireCtx context;
+        if (!GameBridge::ReadFireCtx(&context) || !context.ok || context.stateMachine != self)
+        {
+            if (g_origStateUpdate) g_origStateUpdate(self);
+            return;
+        }
         // 每帧驱动"开关重应用"：关卡 Awake 会重置 noFail / RDC.auto，
         // 这里保证在 ~100ms 内把它们改回用户选择（修复"不死/自动连打有时失效"）。
         if (!CheatState::GameQuitting.load(std::memory_order_relaxed))
@@ -459,11 +497,33 @@ namespace GameDetour
             (Chart4K::FireMacroEnabled() || Chart4K::CatchAssistEnabled()))
         {
             GameBridge::FireCtx c;
-            if (GameBridge::ReadFireCtx(&c) && c.ok && c.gameworld && !c.paused && c.state == 1)
+            if (GameBridge::ReadFireCtx(&c) && c.ok && c.gameworld && !c.paused && c.state == 1 &&
+                Chart4K::OsuReadyForStart())
                 GameBridge::SetLevelWasSkipped(true);
         }
-        if (g_origCtrlUpdate)
-            g_origCtrlUpdate(self);
+        if (g_origStateUpdate)
+            g_origStateUpdate(self);
+        if (CheatState::GameQuitting.load(std::memory_order_relaxed)) return;
+        if (!Chart4K::FireMacroEnabled() && !Chart4K::CatchAssistEnabled())
+        {
+            g_fireRt = FireRt{};
+            g_catchRt = CatchPlayRt{};
+            return;
+        }
+        const double workStart = FireNowMs();
+        for (int step = 0; step < 4096; step++)
+        {
+            if (step > 0 && FireNowMs() - workStart >= 8.0) break;
+            GameBridge::FireCtx before;
+            if (!GameBridge::ReadFireCtx(&before) || !before.ok) break;
+            if (Chart4K::CatchAssistEnabled()) CatchPlayFrame(before.player);
+            else FireMacroFrame(before.player);
+            GameBridge::FireCtx after;
+            if (!GameBridge::ReadFireCtx(&after) || !after.ok ||
+                (after.nextFloor == before.nextFloor && after.tapsCompleted == before.tapsCompleted) ||
+                !after.inControl || after.paused)
+                break;
+        }
     }
 
     // 名称匹配、不限参数个数：不同游戏版本 / Mono 后端上同一方法的签名可能是
@@ -507,18 +567,12 @@ namespace GameDetour
             return;                                  // 类还未就绪：继续等
 
         MonoMethod* mUpdate = FindMethodAnyArity(clsPlayer, "Simulated_PlayerControl_Update");
-        if (!mUpdate)
-        {
-            // 退路：scrPlayer.Update 也是每帧跑在同一个实例上，宏逻辑与它无关，
-            // 只需要"每帧、在主线程、判定之前"拿到同一时机即可。
-            mUpdate = FindMethodAnyArity(clsPlayer, "Update");
-            if (mUpdate)
-                Log::Printf("[Detour] Simulated_PlayerControl_Update missing - hooking scrPlayer.Update instead");
-        }
-        MonoMethod* mHit    = FindMethodAnyArity(clsPlayer, "Hit");
-        MonoClass* clsCtrl  = mono_class_from_name(img, "", "scrController");
-        MonoMethod* mCtrlUpdate = clsCtrl ? FindMethodAnyArity(clsCtrl, "Update") : nullptr;
-        if (!mUpdate || !mHit)
+        MonoMethod* mHit = FindMethodAnyArity(clsPlayer, "Hit");
+        MonoClass* clsEngine = mono_class_from_name(img, "MonsterLove.StateMachine", "StateEngine");
+        MonoMethod* mStateUpdate = clsEngine ? mono_class_get_method_from_name(clsEngine, "Update", 0) : nullptr;
+        MonoClass* clsPlanet = mono_class_from_name(img, "", "scrPlanet");
+        MonoMethod* mRefresh = clsPlanet ? mono_class_get_method_from_name(clsPlanet, "Update_RefreshAngles", 0) : nullptr;
+        if (!mUpdate || !mHit || !mStateUpdate || !mRefresh)
         {
             if (++g_inputTries > 20)
             {
@@ -529,10 +583,11 @@ namespace GameDetour
             return;
         }
 
-        g_fireHit = (FireHit_t)mono_compile_method(mHit);
+        g_fireHit = mono_compile_method(mHit);
         g_simUpdateTarget = mono_compile_method(mUpdate);
-        g_ctrlUpdateTarget = mCtrlUpdate ? mono_compile_method(mCtrlUpdate) : nullptr;
-        if (!g_fireHit || !g_simUpdateTarget)
+        g_stateUpdateTarget = mono_compile_method(mStateUpdate);
+        g_refreshAngles = (RefreshAngles_t)mono_compile_method(mRefresh);
+        if (!g_fireHit || !g_simUpdateTarget || !g_stateUpdateTarget || !g_refreshAngles)
         {
             if (++g_inputTries > 20)
             {
@@ -560,6 +615,7 @@ namespace GameDetour
         if (rv != NO_ERROR)
         {
             g_origSimUpdate = (SimUpdate_t)g_simUpdateTarget;
+            g_origStateUpdate = (StateUpdate_t)g_stateUpdateTarget;
             if (++g_inputTries > 20)
             {
                 Log::Printf("[Detour] fire DetourAttach/Commit failed %ld after %d tries - fire macro off",
@@ -568,39 +624,40 @@ namespace GameDetour
             }
             return;                                  // 否则下次再试
         }
-
-        // 事务 2（可选，失败不影响宏）：scrController.Update → 跳过 Press to start。
-        //   与宏分开挂：以前放在同一事务里，ctrl 挂不上会把整个事务回滚，
-        //   连 macros 必需的 scrPlayer 钩子一起丢，宏直接失效。
-        if (g_ctrlUpdateTarget)
-        {
-            LONG rv2 = DetourTransactionBegin();
-            if (rv2 == NO_ERROR)
-            {
-                DetourUpdateThread(GetCurrentThread());
-                g_origCtrlUpdate = (CtrlUpdate_t)g_ctrlUpdateTarget;
-                rv2 = DetourAttach((PVOID*)&g_origCtrlUpdate, (PVOID)HK_ControllerUpdate);
-                if (rv2 == NO_ERROR)
-                    rv2 = DetourTransactionCommit();
-                else
-                    DetourTransactionAbort();
-            }
-            if (rv2 != NO_ERROR)
-            {
-                g_origCtrlUpdate = nullptr;
-                g_ctrlUpdateTarget = nullptr;        // 摘钩时不再尝试 detach
-                Log::Printf("[Detour] ctrl Update hook failed %ld (press-to-start skip off, macro kept)", rv2);
-            }
-        }
+        g_inputAttached = true;
 
         g_inputTries.store(0, std::memory_order_relaxed);
-        g_inputAttached = true;
         g_inputDetachedFlag.store(false, std::memory_order_relaxed);
         g_inputSettled.store(true, std::memory_order_relaxed);
-        Log::Printf("[Detour] fire macro hooked: scrPlayer entry=%p Hit=%p", g_simUpdateTarget, (void*)g_fireHit);
-        if (g_ctrlUpdateTarget)
-            Log::Printf("[Detour] ctrl Update hooked: scrController.Update=%p (press-to-start auto-skip)",
-                        g_ctrlUpdateTarget);
+        Log::Printf("[Detour] fire macro hooked: scrPlayer entry=%p Hit=%p", g_simUpdateTarget, g_fireHit);
+
+        // 事务 2（可选增强）：StateEngine.Update。新版某些运行时下这个目标不能与
+        // scrPlayer 共用同一个 Detours 事务；失败时只失去开局跳过与编辑器播放驱动，
+        // 绝不能因此把已经成功的宏按键入口整体回滚。
+        rv = DetourTransactionBegin();
+        if (rv != NO_ERROR)
+        {
+            Log::Printf("[Detour] StateEngine transaction begin failed %ld (macro stays active)", rv);
+            return;
+        }
+        DetourUpdateThread(GetCurrentThread());
+        g_origStateUpdate = (StateUpdate_t)g_stateUpdateTarget;
+        rv = DetourAttach((PVOID*)&g_origStateUpdate, (PVOID)HK_StateEngineUpdate);
+        if (rv == NO_ERROR)
+            rv = DetourTransactionCommit();
+        else
+            DetourTransactionAbort();
+        if (rv == NO_ERROR)
+        {
+            g_stateHookAttached = true;
+            Log::Printf("[Detour] StateEngine.Update hooked=%p (native macro and editor playback)",
+                        g_stateUpdateTarget);
+        }
+        else
+        {
+            g_origStateUpdate = (StateUpdate_t)g_stateUpdateTarget;
+            Log::Printf("[Detour] StateEngine.Update optional hook failed %ld (macro stays active)", rv);
+        }
     }
 
     static void DetachInput_Hooked()
@@ -612,13 +669,14 @@ namespace GameDetour
             {
                 DetourUpdateThread(GetCurrentThread());
                 DetourDetach((PVOID*)&g_origSimUpdate, (PVOID)HK_SimPlayerControlUpdate);
-                if (g_ctrlUpdateTarget)
-                    DetourDetach((PVOID*)&g_origCtrlUpdate, (PVOID)HK_ControllerUpdate);
+                if (g_stateHookAttached && g_stateUpdateTarget)
+                    DetourDetach((PVOID*)&g_origStateUpdate, (PVOID)HK_StateEngineUpdate);
                 DetourTransactionCommit();
             }
             g_origSimUpdate = (SimUpdate_t)g_simUpdateTarget;
-            g_origCtrlUpdate = (CtrlUpdate_t)g_ctrlUpdateTarget;
+            g_origStateUpdate = (StateUpdate_t)g_stateUpdateTarget;
             g_inputAttached = false;
+            g_stateHookAttached = false;
             Log::Printf("[Detour] fire macro unhooked");
         }
         g_inputDetachedFlag.store(true, std::memory_order_relaxed);

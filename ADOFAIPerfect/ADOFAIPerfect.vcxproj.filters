@@ -19,6 +19,15 @@
     <ClCompile Include="src\GameDetour.cpp"><Filter>src</Filter></ClCompile>
     <ClCompile Include="src\RenderHook.cpp"><Filter>src</Filter></ClCompile>
     <ClCompile Include="src\Menu.cpp"><Filter>src</Filter></ClCompile>
+    <ClCompile Include="src\ChartTaiko.cpp"><Filter>src</Filter></ClCompile>
+    <ClCompile Include="src\EditorDisplay.cpp"><Filter>src</Filter></ClCompile>
+    <ClCompile Include="src\InputRecord.cpp"><Filter>src</Filter></ClCompile>
+    <ClCompile Include="src\ChartNative.cpp"><Filter>src</Filter></ClCompile>
+    <ClCompile Include="src\KeyViewer.cpp"><Filter>src</Filter></ClCompile>
+    <ClCompile Include="src\ChartDancingLine.cpp"><Filter>src</Filter></ClCompile>
+    <ClCompile Include="src\ChartMuseDash.cpp"><Filter>src</Filter></ClCompile>
+    <ClCompile Include="src\MuseSkin.cpp"><Filter>src</Filter></ClCompile>
+    <ClCompile Include="src\MuseInput.cpp"><Filter>src</Filter></ClCompile>
     <ClCompile Include="$(RepoRoot)imgui\imgui.cpp"><Filter>imgui</Filter></ClCompile>
     <ClCompile Include="$(RepoRoot)imgui\imgui_draw.cpp"><Filter>imgui</Filter></ClCompile>
     <ClCompile Include="$(RepoRoot)imgui\imgui_tables.cpp"><Filter>imgui</Filter></ClCompile>
@@ -35,5 +44,10 @@
     <ClInclude Include="src\GameDetour.h"><Filter>src</Filter></ClInclude>
     <ClInclude Include="src\RenderHook.h"><Filter>src</Filter></ClInclude>
     <ClInclude Include="src\Menu.h"><Filter>src</Filter></ClInclude>
+    <ClInclude Include="src\ChartNative.h"><Filter>src</Filter></ClInclude>
+    <ClInclude Include="src\EditorDisplay.h"><Filter>src</Filter></ClInclude>
+    <ClInclude Include="src\InputRecord.h"><Filter>src</Filter></ClInclude>
+    <ClInclude Include="src\MuseSkin.h"><Filter>src</Filter></ClInclude>
+    <ClInclude Include="src\MuseInput.h"><Filter>src</Filter></ClInclude>
   </ItemGroup>
 </Project>

@@ -29,8 +29,6 @@ namespace I18N
         { { "10K", "10K", "10K", "10K", "10K" } },
         { { "\u6309\u952e", "\u6309\u9375", "Keys", "\u30ad\u30fc", "\u041a\u043b\u0430\u0432\u0438\u0448\u0438" } },
         { { "设置", "設定", "Settings", "設定", "Настройки" } },
-        { { "MOD 加载器", "MOD 載入器", "Mod Loader", "MODローダー", "Загрузчик MOD" } },
-        { { "Lua 脚本", "Lua 腳本", "Lua Scripts", "Luaスクリプト", "Скрипты Lua" } },
         /* 功能页 */
         { { "不死模式", "不死模式", "No Death", "無敵モード", "Бессмертие" } },
         { { "自动连击", "自動連擊", "Auto Combo", "自動コンボ", "Авто-комбо" } },
@@ -133,50 +131,14 @@ namespace I18N
         { { "上隐", "上隐", "Upper hide", "上隠し", "Скрыть верх" } },
         { { "下隐", "下隐", "Lower hide", "下隠し", "Скрыть низ" } },
         { { "自动调整延迟", "自動調整延遲", "Auto offset", "自動遅延調整", "Автосмещение" } },
-        /* MOD 加载器 / Lua 脚本页 */
-        { { "Lua 脚本", "Lua 腳本", "Lua Scripts", "Luaスクリプト", "Скрипты Lua" } },
-        { { "随工具启动", "隨工具啟動", "Autorun", "自動実行", "Автозапуск" } },
-        { { "未找到脚本：把 .lua 放进 mods\\scripts\\ 目录。", "未找到腳本：把 .lua 放進 mods\\scripts\\ 目錄。", "No scripts: put .lua files into mods\\scripts\\.", ".lua を mods\\scripts\\ に置いてください。", "Нет скриптов: положите .lua в mods\\scripts\\." } },
-        { { "控制台", "控制台", "Console", "コンソール", "Консоль" } },
-        { { "MOD 加载器", "MOD 載入器", "Mod Loader", "MODローダー", "Загрузчик MOD" } },
-        { { "把 Mod 放进 mods\\<名称>\\，用 mod.json 描述；支持原生 DLL 与 Lua 脚本模组。", "把 Mod 放進 mods\\<名稱>\\，用 mod.json 描述；支援原生 DLL 與 Lua 腳本模組。", "Put mods in mods\\<name>\\ described by mod.json; native DLL and Lua mods supported.", "mods\\<名前>\\ に mod.json を置きます。ネイティブ DLL と Lua に対応。", "Mods в mods\\<имя>\\ с mod.json; поддерживаются DLL и Lua." } },
-        { { "启用", "啟用", "Enabled", "有効", "Включён" } },
-        { { "未找到 Mod。", "未找到 Mod。", "No mods found.", "MODが見つかりません。", "Моды не найдены." } },
-        { { "原生 Mod 导出 AdofMod_Load/Unload/OnImGui/OnUpdate；也可用 GetProcAddress(\"AdofPerfect_GetApi\") 取到同一份 API。", "原生 Mod 匯出 AdofMod_Load/Unload/OnImGui/OnUpdate；也可用 GetProcAddress(\"AdofPerfect_GetApi\") 取得同一份 API。", "Native mods export AdofMod_Load/Unload/OnImGui/OnUpdate; GetProcAddress(\"AdofPerfect_GetApi\") returns the same API.", "ネイティブ Mod は AdofMod_Load/Unload/OnImGui/OnUpdate を公開。AdofPerfect_GetApi も利用可。", "Нативные моды экспортируют AdofMod_Load/Unload/OnImGui/OnUpdate; AdofPerfect_GetApi доступен." } },
-        { { "刷新", "重新整理", "Refresh", "更新", "Обновить" } },
-        { { "打开目录", "開啟目錄", "Open folder", "フォルダを開く", "Открыть папку" } },
-        { { "全部运行", "全部執行", "Run all", "すべて実行", "Запустить все" } },
-        { { "全部停止", "全部停止", "Stop all", "すべて停止", "Остановить все" } },
-        { { "清空", "清空", "Clear", "クリア", "Очистить" } },
-        { { "清屏", "清屏", "Clear log", "ログ消去", "Очистить лог" } },
-        { { "运行", "執行", "Run", "実行", "Запуск" } },
-        { { "停止", "停止", "Stop", "停止", "Стоп" } },
-        { { "重载", "重載", "Reload", "再読み込み", "Перезапуск" } },
-        { { "执行", "執行", "Exec", "実行", "Выполнить" } },
-        { { "已停止", "已停止", "Stopped", "停止中", "Остановлен" } },
-        { { "运行中", "執行中", "Running", "実行中", "Работает" } },
-        { { "加载失败", "載入失敗", "Load failed", "読み込み失敗", "Ошибка загрузки" } },
-        /* UMM 规范 MOD */
-        { { "设置界面", "設定介面", "Settings", "設定", "Настройки" } },
-        { { "加载中…", "載入中…", "Loading...", "読み込み中…", "Загрузка…" } },
-        { { "把社区 UMM 规范 MOD（含 Info.json 的目录）直接放进 mods 目录即可加载：CheryTools / Iridium / Creplay / Together / YqlossClientHarmony 等。",
-            "把社群 UMM 規範 MOD（含 Info.json 的目錄）直接放進 mods 目錄即可載入：CheryTools / Iridium / Creplay / Together / YqlossClientHarmony 等。",
-            "UMM-spec mods (folders with Info.json) load straight from the mods folder: CheryTools / Iridium / Creplay / Together / YqlossClientHarmony.",
-            "UMM規格のMOD（Info.json 入りフォルダ）は mods フォルダに入れるだけで読み込めます：CheryTools / Iridium / Creplay / Together / YqlossClientHarmony など。",
-            "Моды формата UMM (папка с Info.json) читаются прямо из папки mods: CheryTools / Iridium / Creplay / Together / YqlossClientHarmony и др." } },
-        { { "缺少 UMM 兼容层：请确认 <DLL目录>\\umm\\UnityModManager.dll 与 0Harmony.dll 存在。",
-            "缺少 UMM 相容層：請確認 <DLL目錄>\\umm\\UnityModManager.dll 與 0Harmony.dll 存在。",
-            "UMM runtime missing: ensure <DLL dir>\\umm\\UnityModManager.dll and 0Harmony.dll exist.",
-            "UMM互換ランタイムがありません：<DLLフォルダ>\\umm に UnityModManager.dll と 0Harmony.dll を置いてください。",
-            "Нет среды UMM: проверьте <папка DLL>\\umm\\UnityModManager.dll и 0Harmony.dll." } },
         /* ---- 新增字符串（顺序必须与 Lang.h 枚举完全一致）---- */
         { { "皮肤", "皮膚", "Skins", "スキン", "Скины" } },                                   // TAB_SKIN
         { { "游戏目录", "遊戲目錄", "Game folder", "ゲームフォルダ", "Папка игры" } },              // ST_GAMEDIR
-        { { "冰与火之舞的安装目录（用于定位 mods 与皮肤）。留空则使用当前进程目录。",
-            "冰與火之舞的安裝目錄（用於定位 mods 與皮膚）。留空則使用目前行程目錄。",
-            "A Dance of Fire and Ice install folder (locates mods and skins). Empty = process folder.",
-            "A Dance of Fire and Ice のインストール先（mods とスキンの場所）。空欄ならプロセスフォルダを使用。",
-            "Папка установки A Dance of Fire and Ice (для mods и skins). Пусто = папка процесса." } },  // ST_GAMEDIR_DESC
+        { { "冰与火之舞的安装目录（用于定位皮肤与资源）。留空则使用当前进程目录。",
+            "冰與火之舞的安裝目錄（用於定位面板與資源）。留空則使用目前行程目錄。",
+            "A Dance of Fire and Ice install folder (locates skins and resources). Empty = process folder.",
+            "A Dance of Fire and Ice のインストール先（スキンとリソースの場所）。空欄ならプロセスフォルダを使用。",
+            "Папка установки A Dance of Fire and Ice (для скинов и ресурсов). Пусто = папка процесса." } },
         { { "浏览…", "瀏覽…", "Browse...", "参照...", "Обзор..." } },                            // ST_BROWSE
         { { "应用", "套用", "Apply", "適用", "Применить" } },                                   // ST_APPLY
         { { "打开", "開啟", "Open", "開く", "Открыть" } },                                      // ST_OPEN
@@ -185,11 +147,11 @@ namespace I18N
             "Invalid folder: A Dance of Fire and Ice_Data not found", "無効なフォルダ：A Dance of Fire and Ice_Data がありません",
             "Неверная папка: A Dance of Fire and Ice_Data не найдена" } },                       // ST_GAMEDIR_BAD
         { { "配置档案", "設定檔", "Config profiles", "設定プロファイル", "Профили настроек" } },   // ST_CFG_TITLE
-        { { "保存 / 加载 4K、5K、6K、10K 模式、键位与 MOD 加载器的整套配置。",
-            "儲存 / 載入 4K、5K、6K、10K 模式、鍵位與 MOD 載入器的整套設定。",
-            "Save / load the full 4K, 5K, 6K, 10K mode, key and mod-loader configuration.",
-            "4K / 5K / 6K / 10K モード・キー・MODローダー設定をまとめて保存 / 読み込みできます。",
-            "Сохраняйте / загружайте настройки режимов 4K, 5K, 6K, 10K, клавиш и загрузчика модов." } },  // ST_CFG_DESC
+        { { "保存 / 加载轨道模式、键位与全局设置的整套配置。",
+            "儲存 / 載入軌道模式、鍵位與全域設定的整套設定。",
+            "Save / load the full track-mode, key and global configuration.",
+            "トラックモード・キー・全体設定をまとめて保存 / 読み込みできます。",
+            "Сохраняйте / загружайте настройки режимов дорожек, клавиш и общие настройки." } },
         { { "档案名", "設定檔名", "Profile name", "プロファイル名", "Имя профиля" } },            // ST_CFG_NAME
         { { "保存", "儲存", "Save", "保存", "Сохранить" } },                                    // ST_CFG_SAVE
         { { "加载", "載入", "Load", "読み込み", "Загрузить" } },                                 // ST_CFG_LOAD
@@ -230,17 +192,6 @@ namespace I18N
         { { "时间与校准", "時間與校準", "Time & Calibration", "時間と較正", "Время и калибровка" } }, // RD_SEC_TUNE
         { { "信息标记", "資訊標記", "Info markers", "情報マーカー", "Маркеры" } },                // RD_SEC_SIGNAL
         { { "实时状态", "即時狀態", "Live status", "リアルタイム状態", "Текущее состояние" } },    // RD_LIVE
-        { { "安装 MOD…", "安裝 MOD…", "Install mod…", "MOD を導入…", "Установить мод…" } },  // MOD_INSTALL
-        { { "安装完成", "安裝完成", "Installed", "導入が完了しました", "Установлено" } },  // MOD_INSTALL_OK
-        { { "安装失败：ZIP 中未找到 Info.json（标准 MOD 包应包含 名称/Info.json）",
-            "安裝失敗：ZIP 中未找到 Info.json（標準 MOD 包應包含 名稱/Info.json）",
-            "Install failed: no Info.json found in the ZIP (a standard mod archive contains <name>/Info.json)",
-            "導入失敗：ZIP に Info.json が見つかりません（標準的な MOD は 名前/Info.json を含みます）",
-            "Ошибка: в ZIP не найден Info.json (стандартный архив содержит <имя>/Info.json)" } },  // MOD_INSTALL_FAIL
-        { { "同名 MOD 已存在，是否覆盖？", "同名 MOD 已存在，是否覆蓋？", "A mod with the same folder name already exists. Overwrite?", "同名 MOD が已に存在します。上書きしますか？", "Мод с таким именем уже установлен. Перезаписать?" } },  // MOD_OVERWRITE
-        { { "主页", "主頁", "Homepage", "ホームページ", "Сайт" } },  // MOD_HOMEPAGE
-        { { "仓库", "倉庫", "Repository", "リポジトリ", "Репозиторий" } },  // MOD_REPO
-        { { "缺少前置", "缺少前置", "Missing deps", "依存関係不足", "Нет зависимостей" } },  // MOD_REQ_MISSING
         { { "角度判定条（实时判定角）", "角度判定條（即時判定角）", "Angle judge bar (live)", "角度判定バー（リアルタイム）", "Полоса угловой оценки" } },  // RD_ANGLE
         { { "判定窗口分带（纯/准/有效）", "判定視窗分帶（純/準/有效）", "Judge window bands", "判定ウィンドウ帯（純/良/有効）", "Зоны окна оценки" } },  // RD_WINDOWS
         { { "高速自动简化", "高速自動簡化", "Auto-simplify at high speed", "高速時の自動簡略化", "Авто-упрощение на скорости" } },  // RD_ADAPT
@@ -310,7 +261,7 @@ namespace I18N
         /* ---- 本轮新增 ---- */
         { { "16K", "16K", "16K", "16K", "16K" } },                                                              // TAB_16K
         { { "居中", "置中", "Center", "中央", "По центру" } },                                                  // LBL_POS_CT
-        { { "伪双押优化", "偽雙押優化", "Merge near-simultaneous", "疑似同時押し補正", "Слияние псевдо-дублей" } },  // LBL_PSEUDO2
+        { { "伪多押优化", "偽多押優化", "Merge pseudo-chords", "疑似同時押し補正", "Слияние псевдо-аккордов" } },  // LBL_PSEUDO2
         { { "16K（PAD）：Malody Pad 式 4×4 方形面板；音符在对应方块上收缩，缩到边界时按下该方块的键。每个方块可单独设键。", "16K（PAD）：Malody Pad 式 4×4 方形面板；音符在對應方塊上收縮，縮到邊界時按下該方塊的鍵。每個方塊可單獨設鍵。", "16K (PAD): a Malody Pad-style 4x4 square panel; notes shrink on their pad and you hit when the shrinking square meets the border. Every pad has its own key.", "16K（PAD）：Malody Pad 風の4×4パネル。音符は対応パッド上で縮小し、枠に重なった瞬間にそのパッドのキーを押します。各パッドに個別キーを設定できます。", "16K (PAD): панель 4x4 в стиле Malody Pad; нота сжимается на своём квадрате, нажатие — когда квадрат совпадёт с рамкой. У каждого квадрата своя клавиша." } },  // LBL_PAD_HINT
         { { "CATCH", "CATCH", "CATCH", "CATCH", "CATCH" } },  // TAB_CATCH
         { { "拖尾", "拖尾", "Tail", "トレイル", "Шлейф" } },  // KV_TRAIL
@@ -327,7 +278,7 @@ namespace I18N
             "Выбор режима включает и вспомогательный слой этого режима (режимы взаимоисключающие); нажмите снова, чтобы выключить." } },  // MACRO_MODES_HINT
         { { "冰与火原生钩子：已装好，代打生效。", "冰與火原生鉤子：已裝好，代打生效。", "Fire & Ice native hook: installed — auto-play is active.", "氷と炎ネイティブフック：導入済み — 代打有効。", "Нативный хук Fire & Ice: установлен — автопрогон работает." } },  // MACRO_HOOK_ON
         { { "冰与火原生钩子：未装好，代打无法生效（请看日志或重启游戏）。", "冰與火原生鉤子：未裝好，代打無法生效（請看日誌或重啟遊戲）。", "Fire & Ice native hook: NOT installed — auto-play will not work (check the log or restart the game).", "氷と炎ネイティブフック：未導入 — 代打は機能しません（ログ確認かゲーム再起動）。", "Нативный хук Fire & Ice: не установлен — автопрогон не работает (см. лог или перезапустите игру)." } },  // MACRO_HOOK_OFF
-        { { "自适应窗口", "自適應窗口", "Adaptive window", "自動調整窓", "Адаптивное окно" } },  // LBL_PSEUDO2_ADAPT
+        { { "BPM 自适应多押窗", "BPM 自適應多押窗", "BPM-adaptive chord window", "BPM 連動同時押し窓", "Окно аккордов по BPM" } },  // LBL_PSEUDO2_ADAPT
         { { "漏音即死", "漏音即死", "Miss = death", "ミス即死", "Промах = смерть" } },  // LBL_CATCH_KILL
         { { "接盘宽度", "接盤寬度", "Catcher width", "キャッチャー幅", "Ширина ловца" } },  // LBL_CATCH_PLATEW
         { { "漏音，判定失败", "漏音，判定失敗", "Missed — failed", "ミス — 失敗", "Промах — провал" } },  // LBL_CATCH_DEAD

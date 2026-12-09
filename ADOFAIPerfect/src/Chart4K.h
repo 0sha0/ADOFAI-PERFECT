@@ -55,27 +55,29 @@ namespace Chart4K
     //   逆向链：scrController.PlayerControl_Update → scrPlayer.Simulated_PlayerControl_Update
     //   → Hit(bool) → scrPlanet.SwitchChosen → scrMisc.GetHitMargin(cachedAngle, targetExitAngle)
     bool        FireMacroEnabled(); void FireMacroSet(int v);
+    bool        MacroModeEnabled();
     double      MacroTimingOffsetMs(double winMs);   // 复用宏打歌拟人抖动模型（毫秒）
+    bool        RealKeyboardEnabled(); void RealKeyboardSet(int v);
+    int         RealKeyboardJitterGet(); void RealKeyboardJitterSet(int v);
+    int         RealKeyboardKeyGet(int slot); void RealKeyboardKeySet(int slot, int vk);
+    void        RealKeyboardPrepare10K();
 
     // ---- CATCH 玩法：玩家用鼠标操纵接盘完成 CATCH 判定；背景那首原关交给 CATCH 专用
     //      打歌引擎演奏。不再替用户强开不死：失误照原生判定，MISS 会让原关真的失败/重开。----
     bool        CatchAssistEnabled();
-    // 任意覆盖层辅助模式（4K/5K/6K/10K/16K/CATCH）启用中：桥接层据此把游戏原关
-    // 交给内置 Auto 演奏（玩家要打的是覆盖层，不可能同时按键打原关）。
-    bool        AnyAssistEnabled();
+    bool        TrackAutoPlayEnabled();
 
-    // ---- CATCH 专用背景打歌引擎（独立于"冰与火宏"，算法思路相同但不共用状态）----
-    //   CATCH 覆盖层把每次判定换算成"目标偏差（归一化）"并按歌曲时刻发布；打歌引擎
-    //   （GameDetour::CatchPlayFrame）按当前时刻取最近一条，换算成角度直接决定背景
-    //   原关的判定档（判定/连击/准确率仍由游戏本体计算，是真实成绩）：
-    //     归一化单位 = 背景原关"计数窗(Counted)"半宽（60° × marginScale）：
-    //       0.20 → 正中 MARV     → 背景 Perfect
-    //       0.42 → CATCH PERFECT → 背景 Perfect
-    //       0.88 → CATCH GOOD    → 背景 VeryEarly/VeryLate（"GOOD"档，且能看出快/慢）
-    //       1.60 → CATCH MISS    → 背景 TooEarly/TooLate（断连击 = MISS）
-    //   符号 = 快慢：正 = 慢(SLOW)、负 = 快(FAST)。
     double      ApiSongTime();                       // 当前歌曲时钟（秒）
-    bool        CatchPlayTargetFrac(double songTime, double* outFrac);
+    enum class AssistTargetState { Pending, Judged, Skipped };
+    struct AssistTarget
+    {
+        double fraction = 0.0;
+        double time = 0.0;
+        int tapEnd = 1;
+        bool grouped = false;
+    };
+    AssistTargetState AssistPlayTargetForFloor(double entryTime, double pitchTime,
+                                              int tapsCompleted, AssistTarget* out);
     int         CatchLastDir();                      // 最近一次判定方向：+1=慢 / -1=快 / 0=无
     int         CatchPlayAccGet();                   // 打歌精准度 0..100（把 CATCH 偏差带到背景的比例）
     void        CatchPlayAccSet(int v);

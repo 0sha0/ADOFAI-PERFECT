@@ -10,6 +10,7 @@
 //     → 分层窗口 + 离屏回读（兜底）→ 都失败则整个直播模式自动禁用（不影响其它功能）。
 // ============================================================
 #include "StreamMode.h"
+#include "Chart4K.h"
 #include "Log.h"
 #include "Lang.h"
 #include "imgui.h"
@@ -1063,7 +1064,7 @@ void AfterExecute()
 
 void DrawWatermark()
 {
-    if (!Enabled()) return;
+    if (!Enabled() && !Chart4K::MacroModeEnabled() && !Chart4K::RecOnGet()) return;
     ImDrawList* dl = ImGui::GetForegroundDrawList();
     if (!dl) return;
     ImFont* f = ImGui::GetFont();

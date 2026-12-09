@@ -44,6 +44,7 @@ namespace CheatState
         //  10 Auto 11 OverPress
         int   hitCounts[12] = { 0 };      // 各类判定次数
         int   hitTotal = 0;               // 已判定总数（hitMargins.Count）
+        int   lastHitMargin = -1;
         int   combo = 0;                  // 当前连击（尾部连续有效判定）
         int   maxCombo = 0;               // 历史最大连击
 

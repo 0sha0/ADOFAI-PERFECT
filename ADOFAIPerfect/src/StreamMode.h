@@ -47,7 +47,7 @@ namespace StreamMode
     void RenderOverlay(ImDrawData* src, void* d3d12CmdList);
     void AfterExecute();                               // D3D12：ExecuteCommandLists 之后调用
 
-    // ---- 水印（画在游戏画面上；仅直播模式开启时）----
+    // ---- 水印（直播、宏或录制模式开启时画在游戏画面上）----
     void DrawWatermark();
 
     // ---- 生命周期（RenderHook 调用）----

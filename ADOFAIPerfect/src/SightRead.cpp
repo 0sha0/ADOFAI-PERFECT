@@ -151,11 +151,11 @@ namespace Chart4K
     static ImU32 ReadSpeedColor(double dt)
     {
         if (!(dt > 0.0))  return IM_COL32(150, 156, 170, 235);
-        if (dt < 0.105)   return IM_COL32(255, 92, 92, 255);
-        if (dt < 0.180)   return IM_COL32(255, 158, 64, 255);
-        if (dt < 0.300)   return IM_COL32(255, 226, 110, 255);
-        if (dt < 0.550)   return IM_COL32(126, 216, 148, 255);
-        return IM_COL32(120, 178, 236, 255);
+        if (dt < 0.105)   return IM_COL32(255, 72, 100, 255);
+        if (dt < 0.180)   return IM_COL32(255, 150, 36, 255);
+        if (dt < 0.300)   return IM_COL32(255, 232, 64, 255);
+        if (dt < 0.550)   return IM_COL32(72, 244, 146, 255);
+        return IM_COL32(76, 194, 255, 255);
     }
 
     // 间隔 → 节奏分数（相对当前拍）：1/1 1/2 1/3 1/4 1/6 1/8
@@ -673,9 +673,10 @@ namespace Chart4K
 
             if (r.valid)
             {
-                dl->AddRectFilled(ImVec2(x - 2.4f * u, top + 6.f * u), ImVec2(x + 2.4f * u, bot - 6.f * u),
-                                  A1(col), 2.4f * u);
-                dl->AddCircleFilled(ImVec2(x, cy), (isNext ? 9.f : 6.f) * u, A1(col));
+                dl->AddRectFilled(ImVec2(x - 4.f * u, top + 6.f * u), ImVec2(x + 4.f * u, bot - 6.f * u),
+                                  A1(col), 3.f * u);
+                dl->AddCircleFilled(ImVec2(x, cy), (isNext ? 11.f : 8.f) * u, A1(col));
+                dl->AddCircle(ImVec2(x, cy), (isNext ? 11.f : 8.f) * u, A1(IM_COL32_WHITE), 0, std::max(1.f, 1.5f * u));
                 if (isNext)
                     dl->AddCircle(ImVec2(x, cy), 15.f * u, A(col, 0.6f), 0, 2.f * u);
             }
@@ -990,8 +991,8 @@ namespace Chart4K
                 float gapNext = (i + 1 < total) ? (float)((T[i + 1].t - r.t) * pxPerSec) : 1e6f;
 
                 dl->AddLine(ImVec2(mk + 14.f * u, y), ImVec2(x1, y),
-                            A(IM_COL32(255, 255, 255, 255), r.valid ? 0.15f : 0.06f),
-                            isNext ? 2.4f * u : 1.2f * u);
+                            A(r.valid ? col : IM_COL32_WHITE, r.valid ? 0.65f : 0.12f),
+                            std::max(1.5f, (isNext ? 4.f : 2.5f) * u));
 
                 if (marks && r.hold > 0.001f)
                 {
@@ -1003,7 +1004,8 @@ namespace Chart4K
                 ImVec2 mp(mk, y);
                 if (r.valid)
                 {
-                    dl->AddCircleFilled(mp, (isNext ? 10.f : 6.5f) * u, A1(col));
+                    dl->AddCircleFilled(mp, (isNext ? 12.f : 8.5f) * u, A1(col));
+                    dl->AddCircle(mp, (isNext ? 12.f : 8.5f) * u, A1(IM_COL32_WHITE), 0, std::max(1.f, 1.5f * u));
                     if (isNext)
                     {
                         float pr = (17.f + 5.f * sinf(nowT * 12.566f)) * u;

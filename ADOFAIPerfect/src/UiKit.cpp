@@ -1018,15 +1018,6 @@ void Icon(ImDrawList* dl, int icon, ImVec2 c, float r, ImU32 col)
         dl->AddLine(ImVec2(c.x + r * 0.92f, c.y - r * 0.24f), ImVec2(c.x + r * 0.92f, c.y + r * 0.62f), col, T);
         dl->AddLine(ImVec2(c.x + r * 0.92f, c.y + r * 0.62f), ImVec2(c.x - r * 0.92f, c.y + r * 0.62f), col, T);
         break;
-    case IC_MOD:
-    {
-        // 拼图块：主体 + 上凸 + 右凸
-        dl->AddRect(ImVec2(c.x - r * 0.85f, c.y - r * 0.52f),
-                    ImVec2(c.x + r * 0.60f, c.y + r * 0.85f), col, 2.f, 0, T);
-        dl->AddCircleFilled(ImVec2(c.x - r * 0.12f, c.y - r * 0.52f), r * 0.30f, col);
-        dl->AddCircleFilled(ImVec2(c.x + r * 0.60f, c.y + r * 0.16f), r * 0.30f, col);
-        break;
-    }
     default:
         dl->AddCircleFilled(c, r * 0.5f, col);
         break;

@@ -57,6 +57,7 @@ struct Cfg
     double levelBpm    = 0.0;     // 关卡 BPM（<=0 时按参考实现兜底 100）
     double maxHardResistBpm = 840.0;  // "最大硬抗 BPM"：越低越偏轮指（参考实现默认 840）
     bool   outerRoll   = true;    // 轮指方向：true = 外轮 K J / D F；false = 内轮 J K / F D
+    bool   leftHanded  = false;   // 惯用手：false = 右手主手（参考实现默认）；true = 左手主手
 };
 
 struct Stats
@@ -253,7 +254,9 @@ inline void Generate(const Ev* ev, int n, const Cfg& cfg, std::vector<Lane>& out
     //   否则对半拆给两手递归（起手的那只手拿较小的那一半）。
     std::function<void(int,int,bool)> Emit = [&](int first, int window, bool mainHand) {
         if (window <= 0) return;
-        const int hand = mainHand ? 1 : 0;                 // 主手 = 右手
+        const int hand = mainHand
+            ? (cfg.leftHanded ? 0 : 1)
+            : (cfg.leftHanded ? 1 : 0);
         if (window <= hn[hand])
         {
             for (int i = 0; i < window; i++)

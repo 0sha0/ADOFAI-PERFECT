@@ -130,6 +130,8 @@ int wmain(int argc, wchar_t** argv)
     wchar_t dllPath[MAX_PATH] = {};
     wchar_t procName[128] = L"A Dance of Fire and Ice.exe";
     DWORD pidArg = 0;
+    wchar_t workingDirectory[MAX_PATH] = {};
+    GetCurrentDirectoryW(MAX_PATH, workingDirectory);
 
     // 默认 DLL = 本程序同目录下 ADOFAIPerfect.dll
     GetModuleFileNameW(nullptr, dllPath, MAX_PATH);
@@ -189,6 +191,29 @@ int wmain(int argc, wchar_t** argv)
     wprintf(L"[+] Mono 运行时就绪\n");
 
     // 3. 注入
+    wchar_t fullDllPath[MAX_PATH] = {};
+    if (!GetFullPathNameW(dllPath, MAX_PATH, fullDllPath, nullptr))
+    {
+        CloseHandle(hProc);
+        return 1;
+    }
+    wcscpy_s(dllPath, fullDllPath);
+    wchar_t skinConfig[MAX_PATH] = {};
+    wcscpy_s(skinConfig, dllPath);
+    wchar_t* configSlash = wcsrchr(skinConfig, L'\\');
+    if (configSlash) *(configSlash + 1) = 0;
+    wcscat_s(skinConfig, L"muse_skin.ini");
+    std::wstring skinDirectory = std::wstring(workingDirectory) + L"\\MuseSkin";
+    HANDLE configFile = CreateFileW(skinConfig, GENERIC_WRITE, FILE_SHARE_READ, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (configFile != INVALID_HANDLE_VALUE)
+    {
+        const WORD byteOrder = 0xFEFF;
+        DWORD written = 0;
+        WriteFile(configFile, &byteOrder, sizeof(byteOrder), &written, nullptr);
+        CloseHandle(configFile);
+    }
+    if (!WritePrivateProfileStringW(L"MuseSkin", L"Directory", skinDirectory.c_str(), skinConfig))
+        wprintf(L"[!] MuseSkin 路径保存失败 (err=%lu)。将尝试 DLL 同目录的 MuseSkin。\n", GetLastError());
     wprintf(L"[*] 注入: %ls\n", dllPath);
     std::string err;
     if (!InjectDll(hProc, dllPath, err))

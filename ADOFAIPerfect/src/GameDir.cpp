@@ -138,7 +138,10 @@ namespace ShellAsync
             std::string* t = (std::string*)param;
             if (t)
             {
-                ShellExecuteA(nullptr, "open", t->c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+                // 参数是 UTF-8（对话框 / 偏好设置都这么存）；用 A 版在 CP936 下打不开带中文的目录
+                wchar_t w[MAX_PATH * 2] = {};
+                MultiByteToWideChar(CP_UTF8, 0, t->c_str(), -1, w, MAX_PATH * 2);
+                if (w[0]) ShellExecuteW(nullptr, L"open", w, nullptr, nullptr, SW_SHOWNORMAL);
                 delete t;
             }
             return 0;

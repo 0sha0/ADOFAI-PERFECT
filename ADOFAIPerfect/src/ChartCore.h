@@ -14,6 +14,7 @@
 //   四套引擎彼此独立：各自的状态机 / 指法语汇 / 连打循环，互不共用代码。
 // ============================================================
 #include <atomic>
+#include <algorithm>
 #include <initializer_list>
 #include <cstdint>
 #include <vector>
@@ -24,7 +25,14 @@ namespace Chart4K
 {
     // ---------------- 模式与共享常量 ----------------
     constexpr int kMaxLanes = 16;   // 最大轨数（4K/5K/6K/10K/16K(PAD)/CATCH/8K/OSU 共用数组上限）
-    constexpr int kModeN    = 8;
+    constexpr int kModeN    = 11;
+    constexpr int kModeTaiko = 8;
+    constexpr int kModeDancingLine = 9;
+    constexpr int kModeMuseDash = 10;
+    inline bool IsNativeReadMode(int mode)
+    {
+        return mode == kModeTaiko || mode == kModeDancingLine || mode == kModeMuseDash;
+    }
     constexpr int kModePad  = 4;   // 16K（PAD）：只支持内置皮肤
     constexpr int kModeCatch = 5;  // CATCH：只支持内置 Dylamo 皮肤
     constexpr int kMode8K   = 6;   // 8K：标准 8 键（ASDF | JKL;）
@@ -186,7 +194,8 @@ namespace Chart4K
     //   判定结果同步回冰与火原生判定（与 CATCH 同一套打歌引擎）。
     //   style: 0=经典 1=跳(Jump) 2=串(Stream) 3=交互(Alt) 4=双押(Doubles) 5=技术(Tech)
     void GenerateOsu(const PadEv* ev, int n, int style, int level,
-                     float* outX, float* outY, int* outKey, int* outHoldIdx);
+                     float* outX, float* outY, int* outKey, int* outHoldIdx,
+                     int* outNumber = nullptr, int* outCombo = nullptr);
     const char* ModeDescOsu();
     void DrawOsuOverlay();            // 渲染线程：OSU 满屏覆盖层（泡泡 + 判定环 + 光标 + HUD）
     void DrawOsuSettingsPage();       // 渲染线程：主窗口里的 OSU 设置页
@@ -194,19 +203,26 @@ namespace Chart4K
     //   osu! 判定场（512x384，4:3）在游戏客户区里的居中矩形（像素）
     static inline void OsuFieldRect(float gw, float gh, float* x0, float* y0, float* w, float* h)
     {
-        // osu!pixel：判定场固定 512x384 osu!px（中心 (256,192)），按窗口高度缩放
-        // —— 1 osu!px = 客户区高度 / 384 个屏幕像素（osu! wiki: osu!pixel）。
-        //   → s = gh / 384；判定场填满高度、水平居中（16:9 下左右留黑边，与 osu! 一致）。
-        float s = gh / 384.f;
-        if (gw / 512.f < s) s = gw / 512.f;     // 比 4:3 更窄的窗口：按宽度兜底
+        const float s = std::min(gh / 480.f, gw / 640.f);
         const float fw = 512.f * s, fh = 384.f * s;
         *w = fw; *h = fh;
         *x0 = (gw - fw) * 0.5f;
-        *y0 = (gh - fh) * 0.5f;
+        *y0 = (gh - fh) * 0.5f + 8.f * s;
     }
     // OSU 运行时（渲染线程写入判定 / 主判定管线读取）
-    struct OsuHit { double t; float x; float y; float hold; uint8_t state; };  // state 0 live 1 hit 2 miss
-    int  OsuNotes(OsuHit* out, int cap, double minT = -1e18);
+    struct OsuHit
+    {
+        double t;
+        double judgedAt;
+        float x, y, hold;
+        int number, combo, kind;
+        uint8_t state;
+    };
+    int  OsuNotes(OsuHit* out, int cap, double minT = -1e18, double maxT = 1e18);
+    double OsuPresentationClock(double clock);
+    bool OsuReadyForStart();
+    int OsuDensity(); void OsuDensitySet(int notesPerSecond);
+    float OsuAccuracy();
     int  OsuTick(double clock, float mx, float my, bool clickEdge, bool clickDown);
     float OsuCursorX(); float OsuCursorY();
     int  OsuCombo(); int OsuMaxCombo();
@@ -217,6 +233,48 @@ namespace Chart4K
     int  OsuOd(); void OsuOdSet(int od);
     // OSU 自动打：鼠标悬停在泡泡上时由工具在判定点自动命中（不用手动点击）
     bool OsuAutoHit(int mi); void OsuAutoHitSet(int mi, bool on);
+    bool OsuMacroEnabled();
+    struct TaikoHit
+    {
+        double t, judgedAt;
+        float hold;
+        int color, kind;
+        uint8_t state;
+    };
+    const char* ModeDescTaiko();
+    const char* TaikoPageTitle();
+    const char* TaikoHubHint();
+    void DrawTaikoSettingsPage();
+    void DrawTaikoOverlay(double clock);
+    int TaikoNotes(TaikoHit* out, int cap, double minT, double maxT);
+    int TaikoDimGet(); void TaikoDimSet(int value);
+    int TaikoScaleGet(); void TaikoScaleSet(int value);
+    struct NativeVisualNote
+    {
+        double time = 0.0, sourceTime = 0.0, startTime = 0.0;
+        float hold = 0.f, turn = 0.f;
+        int direction = 1, taps = 1, lane = 0, kind = 0, movement = 0;
+        float fromHeight = 0.f, height = 0.f;
+        ImVec2 from, position, holdEnd;
+        uint8_t state = 0;
+    };
+    void BuildNativeReadNotes(const RawFloor* floors, int count, bool songUnits, std::vector<NativeVisualNote>& out);
+    void GenerateDancingLine(std::vector<NativeVisualNote>& notes, int style = 0);
+    void GenerateMuseDash(std::vector<NativeVisualNote>& notes, int style = 0);
+    const char* NativeStyleName(int mode, int style);
+    const char* NativeStyleHint(int mode, int style);
+    int NativeVisualNotes(NativeVisualNote* out, int cap, double minT, double maxT);
+    int NativeDimGet(int mode); void NativeDimSet(int mode, int value);
+    int NativeScaleGet(int mode); void NativeScaleSet(int mode, int value);
+    const char* DancingLineTitle();
+    const char* DancingLineDescription();
+    const char* DancingLineHint();
+    const char* MuseDashTitle();
+    const char* MuseDashDescription();
+    const char* MuseDashHint();
+    void DrawNativeSettingsPage(int mode);
+    void DrawDancingLineOverlay(double clock);
+    void DrawMuseDashOverlay(double clock);
     // OSU 背景压暗 0..100%（判定场外整体暗度；对应 osu! Background dim）
     int  OsuDimGet(); void OsuDimSet(int v);
 
@@ -250,7 +308,7 @@ namespace Chart4K
     void GenerateCatch(const PadEv* ev, int n, int style, int level,
                        int* outZone, float* outX, int* outHoldIdx);
     const char* ModeDescCatch();
-    void DrawCatchOverlay();          // 渲染线程：CATCH 满屏覆盖层（雨 + 接盘 + HUD）
+    void DrawCatchOverlay(double clock);
     void DrawCatchSettingsPage();     // 渲染线程：主窗口里的 CATCH 设置页
 
     // ---- CATCH v2：一键自动接（不用按键）+ 鼠标接盘 ----
@@ -356,7 +414,7 @@ namespace Chart4K
     int   ModeKeyGet(int mi, int slot);
     void  ModeKeySet(int mi, int slot, int vk);
     //   KeyViewer which: 0=on 1=anchor 2=posX 3=posY 4=scale 5=opacity 6=vert 7=rain
-    //                    8=wrap 9=perRow 10=showKps 11=showCount 12=showTotal 13=bg
+    //                    8=wrap 9=perRow 10=showKps 11=showCount 12=showTotal 13=bg 14=trail
     int   KVSettingGet(int which);
     void  KVSettingSet(int which, int v);
     int   KVKeyCount();
@@ -389,6 +447,9 @@ namespace Chart4K
     int         ApiLevel();
     double      ApiSongTime();
     double      ApiBpm();
+    double      ChartEndTime();
+    bool        ProbeNearestNote(double songTime, double maxDeltaSec,
+                                 double* expectedTime, int* lane);
     bool        ApiPlaying();
     int         ApiJudgeCombo();
     float       ApiJudgeAcc();

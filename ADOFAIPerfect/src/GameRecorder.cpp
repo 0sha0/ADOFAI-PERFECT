@@ -25,6 +25,7 @@
 #include <cstdio>
 #include <cstring>
 #include <cstdarg>
+#include <algorithm>
 
 #pragma comment(lib, "mfplat.lib")
 #pragma comment(lib, "mfreadwrite.lib")
@@ -38,12 +39,20 @@ namespace GameRecorder
     {
         std::mutex                        g_mx;
         std::condition_variable           g_cv;
-        std::deque<std::vector<uint8_t>>  g_q;
+        struct VideoFrame
+        {
+            std::vector<uint8_t> pixels;
+            int width = 0, height = 0;
+            bool swapRB = false;
+            double time = 0.0;
+        };
+        std::deque<VideoFrame>            g_q;
         std::vector<std::vector<uint8_t>> g_pool;
         std::thread                       g_th;
         std::atomic<bool>                 g_run{ false };
         std::atomic<bool>                 g_active{ false };
-        int                               g_w = 0, g_h = 0;
+        std::atomic<bool>                 g_busy{ false };
+        double                            g_nextCapture = 0.0;
         int                               g_fps = 60, g_mbps = 20;
         char                              g_dir[MAX_PATH * 2] = { 0 };
         char                              g_file[MAX_PATH * 2] = { 0 };
@@ -62,7 +71,6 @@ namespace GameRecorder
         std::atomic<double>               g_seconds{ 0.0 };
         double                            g_t0 = 0.0;
         bool                              g_flip = true;    // true = 按 DIB 底行优先写入
-        std::atomic<bool>                 g_swapRB{ false };  // 来源为 RGBA：写入时交换 R/B
         LONGLONG                          g_t0Qpc = 0;      // 与 g_t0 同一时刻的 QPC（音频时间基准）
 
         // ---------- 音频：WASAPI loopback（默认播放设备的回环）→ AAC ----------
@@ -86,9 +94,12 @@ namespace GameRecorder
 
         static LONGLONG QpcFreq()
         {
-            static LONGLONG f = 0;
-            if (!f) { QueryPerformanceFrequency((LARGE_INTEGER*)&f); if (!f) f = 1; }
-            return f;
+            static const LONGLONG frequency = [] {
+                LARGE_INTEGER value{};
+                QueryPerformanceFrequency(&value);
+                return value.QuadPart > 0 ? value.QuadPart : 1LL;
+            }();
+            return frequency;
         }
         static LONGLONG QpcNow()
         {
@@ -267,10 +278,16 @@ namespace GameRecorder
             bool           fatal = false;      // 编码器彻底坏了：停止录制而不是无限重试
             bool           firstWriteLogged = false;
             bool           reqSw = false;      // 要求使用软件编码器（硬件编码器建流/出帧失败后的兜底）
+            wchar_t        pendingPath[MAX_PATH * 2] = {};
+            wchar_t        finalPath[MAX_PATH * 2] = {};
 
             bool Open(int w, int h, double t0, int aRate)
             {
-                if (writer) { writer->Release(); writer = nullptr; }   // 清掉上一次失败的残留
+                Close();
+                idx = 0;
+                writeFail = 0;
+                fatal = false;
+                firstWriteLogged = false;
                 SYSTEMTIME st; GetLocalTime(&st);
                 // 文件名带自增段号：开始 / 暂停 / 继续 会重开编码器，只用"秒级时间戳"
                 // 会撞名 → SinkWriter 打不开文件（表现为"只涨 in 不涨 written"）。
@@ -288,6 +305,8 @@ namespace GameRecorder
                     return false;
                 }
 
+                wcscpy_s(finalPath, wpath);
+                swprintf_s(pendingPath, L"%s.partial", wpath);
                 IMFAttributes* attrs = nullptr;
                 if (FAILED(MFCreateAttributes(&attrs, 3)))
                 {
@@ -298,7 +317,8 @@ namespace GameRecorder
                 // （GPU 被游戏占用时硬件 H.264 MFT 会卡住 → 表现为"只涨 in 不涨 written"）。
                 attrs->SetUINT32(MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, reqSw ? FALSE : TRUE);
                 attrs->SetUINT32(MF_SINK_WRITER_DISABLE_THROTTLING, TRUE);
-                HRESULT hr = MFCreateSinkWriterFromURL(wpath, nullptr, attrs, &writer);
+                attrs->SetGUID(MF_TRANSCODE_CONTAINERTYPE, MFTranscodeContainerType_MPEG4);
+                HRESULT hr = MFCreateSinkWriterFromURL(pendingPath, nullptr, attrs, &writer);
                 attrs->Release();
                 if (FAILED(hr) || !writer)
                 {
@@ -421,20 +441,37 @@ namespace GameRecorder
 
             void Close()
             {
+                HRESULT finalized = E_FAIL;
                 if (writer)
                 {
-                    writer->Finalize();
+                    if (ok) finalized = writer->Finalize();
                     writer->Release();
                     writer = nullptr;
+                }
+                if (pendingPath[0])
+                {
+                    if (idx > 0 && SUCCEEDED(finalized))
+                    {
+                        if (!MoveFileExW(pendingPath, finalPath, MOVEFILE_WRITE_THROUGH))
+                            SetErr("video saved as .partial: rename failed %lu", GetLastError());
+                    }
+                    else
+                    {
+                        DeleteFileW(pendingPath);
+                        if (idx > 0) SetErr("video finalize failed 0x%08X", (unsigned)finalized);
+                    }
+                    pendingPath[0] = 0;
                 }
                 aStream = 0;
                 aOk = false;
                 ok = false;
             }
 
-            void Write(const std::vector<uint8_t>& f, int w, int h, double tNow)
+            void Write(const VideoFrame& frame)
             {
                 if (!ok) return;
+                const int w = frame.width, h = frame.height;
+                const std::vector<uint8_t>& f = frame.pixels;
                 const DWORD len = (DWORD)((size_t)w * 4 * h);
                 IMFSample* sample = nullptr;
                 IMFMediaBuffer* buf = nullptr;
@@ -447,7 +484,7 @@ namespace GameRecorder
                 BYTE* dst = nullptr;
                 if (SUCCEEDED(buf->Lock(&dst, nullptr, nullptr)) && dst)
                 {
-                    const bool sw = g_swapRB.load(std::memory_order_relaxed);
+                    const bool sw = frame.swapRB;
                     if (g_flip || sw)
                     {
                         const size_t row = (size_t)w * 4;
@@ -470,9 +507,17 @@ namespace GameRecorder
                         memcpy(dst, f.data(), len);
                     buf->Unlock();
                 }
+                else
+                {
+                    SetErr("video buffer lock failed");
+                    fatal = true;
+                    sample->Release();
+                    buf->Release();
+                    return;
+                }
                 buf->SetCurrentLength(len);
                 sample->AddBuffer(buf);
-                LONGLONG rt = (LONGLONG)((tNow - g_t0) * 10000000.0);
+                LONGLONG rt = (LONGLONG)((frame.time - g_t0) * 10000000.0);
                 if (rt < 0) rt = 0;
                 sample->SetSampleTime(rt);
                 sample->SetSampleDuration(frameDur);
@@ -502,11 +547,12 @@ namespace GameRecorder
                                     w, h, (unsigned)len, (long long)rt);
                     }
                     writeFail = 0;
+                    idx++;
+                    g_framesOut.fetch_add(1, std::memory_order_relaxed);
+                    g_seconds.store((double)(rt + frameDur) / 10000000.0, std::memory_order_relaxed);
                 }
                 sample->Release();
                 buf->Release();
-                idx++;
-                g_framesOut.fetch_add(1, std::memory_order_relaxed);
             }
 
             // 写一包音频（PCM16 立体声）；时间戳用采集时刻的 QPC 换算，和视频同一基准
@@ -533,7 +579,7 @@ namespace GameRecorder
                 }
                 buf->SetCurrentLength(len);
                 sample->AddBuffer(buf);
-                LONGLONG rt = (LONGLONG)((double)(p.qpc - g_t0Qpc) * 10000000.0 / (double)QpcFreq());
+                LONGLONG rt = p.qpc - g_t0Qpc;
                 if (rt < 0) rt = 0;
                 const LONGLONG dur = (LONGLONG)((double)(p.pcm.size() / 2) * 10000000.0 / (double)g_aRate);
                 sample->SetSampleTime(rt);
@@ -551,7 +597,6 @@ namespace GameRecorder
             Enc enc;
             int w = 0, h = 0;
             int openFail = 0;      // 连续建流失败次数（超过阈值就放弃，避免"0/N 永远不涨"）
-            int sinceOpen = 0;     // 本次建流以来已投喂的帧数（用于"长时间不出帧"检测）
             // 音频按 QPC 时间戳写：一帧视频清一次队列（MP4 时间戳显式，允许突发）
             auto DrainAudio = [&enc]() {
                 if (!enc.ok || !enc.aOk) return;
@@ -570,89 +615,78 @@ namespace GameRecorder
             };
             for (;;)
             {
-                std::vector<uint8_t> f;
-                double tNow = 0.0;
+                VideoFrame frame;
                 bool haveFrame = false;
                 {
                     std::unique_lock<std::mutex> lk(g_mx);
-                    g_cv.wait_for(lk, std::chrono::milliseconds(20), [] {
+                    g_cv.wait_for(lk, std::chrono::milliseconds(20), [&enc] {
                         if (!g_run.load()) return true;
                         if (!g_q.empty()) return true;
                         std::lock_guard<std::mutex> lk2(g_aMx);
-                        return !g_aQ.empty();
+                        return enc.ok && enc.aOk && !g_aQ.empty();
                     });
                     if (g_q.empty())
                     {
                         if (!g_run.load())
                         {
-                            DrainAudio();              // 收尾：剩余音频写完再退出
                             break;
                         }
                     }
                     else
                     {
-                        f.swap(g_q.front());
+                        frame = std::move(g_q.front());
                         g_q.pop_front();
-                        tNow = NowSec();
                         haveFrame = true;
                     }
                 }
-                if (enc.ok && (g_w != enc.cw || g_h != enc.ch))
-                    enc.Close();                       // 窗口尺寸变化：重开编码器
+                if (haveFrame && enc.ok && (frame.width != enc.cw || frame.height != enc.ch))
+                {
+                    SetErr("recording size changed; restart recording to use the new size");
+                    g_run.store(false);
+                    break;
+                }
                 if (!enc.ok)
                 {
                     if (!haveFrame) continue;          // 还没有画面：先不建编码器
                     // 建流前等一下回环格式（最长 400ms）：MF 的 MP4 muxer 要在写样本前
                     // 加好所有流，否则音轨会缺失。
+                    int audioRate = 0;
                     {
                         std::unique_lock<std::mutex> lk(g_fmtMx);
                         if (!g_aFmtDone)
                             g_fmtCv.wait_for(lk, std::chrono::milliseconds(150), [] { return g_aFmtDone; });
+                        audioRate = g_aFmtDone && g_aFmtOk ? g_aRate : 0;
                     }
                     // 以首帧尺寸创建编码器；尺寸变了就忽略旧队列
-                    w = g_w; h = g_h;
-                    g_t0 = NowSec();
-                    g_t0Qpc = QpcNow();
-                    if (!enc.Open(w, h, g_t0, g_aFmtOk ? g_aRate : 0))
+                    w = frame.width; h = frame.height;
+                    g_t0 = frame.time;
+                    g_t0Qpc = (LONGLONG)(g_t0 * 10000000.0);
+                    if (!enc.Open(w, h, g_t0, audioRate))
                     {
                         if (!enc.reqSw && !openFail)
                         {
                             enc.reqSw = true;
                             Log::Printf("[rec] hardware encoder open failed -> retry with software encoder");
                         }
-                        if (++openFail >= 30)
+                        if (++openFail >= 2)
                         {
                             Log::Printf("[rec] encoder open failed %d times -> abort recording", openFail);
                             std::unique_lock<std::mutex> lk(g_mx);
                             g_q.clear();
-                            g_pool.push_back(std::move(f));
+                            g_pool.push_back(std::move(frame.pixels));
                             g_run.store(false);
                             break;      // 走收尾：g_active=false，UI 立即显示失败原因
                         }
                         std::unique_lock<std::mutex> lk(g_mx);
                         g_q.clear();
-                        g_pool.push_back(std::move(f));
+                        g_pool.push_back(std::move(frame.pixels));
                         continue;
                     }
                     openFail = 0;
-                    sinceOpen = 0;
                 }
                 if (haveFrame)
                 {
-                    // 兜底：硬件编码器建流成功但长时间一帧都不吐（GPU 被游戏抢占会这样）
-                    //   → 关掉重开为软件编码器，而不是让用户对着 0/N 干等。
-                    const int stallLimit = (g_fps > 0 ? g_fps : 60) * 3;
-                    if (enc.ok && enc.idx == 0 && !enc.reqSw && ++sinceOpen > stallLimit)
-                    {
-                        Log::Printf("[rec] encoder produced no frame in %d -> switch to software encoder",
-                                    sinceOpen);
-                        enc.reqSw = true;
-                        enc.Close();
-                        std::lock_guard<std::mutex> lk(g_mx);
-                        if (g_pool.size() < 6) g_pool.push_back(std::move(f));
-                        continue;
-                    }
-                    enc.Write(f, w, h, tNow);
+                    enc.Write(frame);
                 }
                 DrainAudio();
                 if (enc.fatal)
@@ -660,7 +694,7 @@ namespace GameRecorder
                     // 编码器已判定失效：清队列走收尾，g_active=false，UI 直接显示原因
                     std::lock_guard<std::mutex> lk(g_mx);
                     g_q.clear();
-                    if (g_pool.size() < 6) g_pool.push_back(std::move(f));
+                    if (g_pool.size() < 6) g_pool.push_back(std::move(frame.pixels));
                     g_run.store(false);
                     break;
                 }
@@ -670,20 +704,26 @@ namespace GameRecorder
                 }
                 {
                     std::lock_guard<std::mutex> lk(g_mx);
-                    if (g_pool.size() < 6) g_pool.push_back(std::move(f));
+                    if (g_pool.size() < 6) g_pool.push_back(std::move(frame.pixels));
                 }
             }
+            g_active.store(false);
+            g_aRun.store(false);
+            if (g_aTh.joinable()) g_aTh.join();
+            DrainAudio();
             enc.Close();
             MFShutdown();
             CoUninitialize();
             g_active.store(false);
             g_run.store(false);
+            g_busy.store(false, std::memory_order_release);
         }
     }   // namespace
 
     bool Start(const char* dir, int fps, int mbps)
     {
-        Stop();
+        if (g_busy.load(std::memory_order_acquire)) return false;
+        if (g_th.joinable()) g_th.join();
         if (!dir || !dir[0])
         {
             SetErr("no output directory");
@@ -731,7 +771,7 @@ namespace GameRecorder
         g_mbps = (mbps >= 2 && mbps <= 200) ? mbps : 20;
         g_framesIn = g_framesOut = g_dropped = 0;
         g_seconds = 0.0;
-        g_w = g_h = 0;
+        g_nextCapture = 0.0;
         g_file[0] = 0;
         {
             std::lock_guard<std::mutex> lk(g_mx);
@@ -755,6 +795,7 @@ namespace GameRecorder
         SetErr("");
         g_run.store(true);
         g_active.store(true);
+        g_busy.store(true, std::memory_order_release);
         g_aRun.store(true);
         g_aTh = std::thread(AudioLoop);
         g_th = std::thread(Loop);
@@ -763,39 +804,37 @@ namespace GameRecorder
 
     void Stop()
     {
-        if (!g_active.exchange(false) && !g_run.load()) return;
-        // 音频线程：先停采集再收编码器（否则 Stop() 之后的包会写进已 Finalize 的 writer）
+        g_active.store(false);
         g_aRun.store(false);
         g_aCv.notify_all();
-        if (g_aTh.joinable())
-        {
-            HANDLE h = (HANDLE)g_aTh.native_handle();
-            if (WaitForSingleObject(h, 1500) == WAIT_OBJECT_0) g_aTh.join();
-            else { Log::Printf("[rec] audio thread stuck -> detaching"); g_aTh.detach(); }
-        }
-        {
-            std::lock_guard<std::mutex> lk(g_mx);
-            g_run.store(false);
-            g_cv.notify_all();
-        }
-        // 有界等待：编码线程若在 MF 收尾里卡住（设备丢失/驱动异常），绝不拖住调用方
-        // （渲染线程阻塞会让"退出游戏"看起来像卡死）
-        if (g_th.joinable())
-        {
-            HANDLE h = (HANDLE)g_th.native_handle();
-            if (WaitForSingleObject(h, 3000) == WAIT_OBJECT_0)
-                g_th.join();
-            else
-            {
-                Log::Printf("[rec] encoder thread stuck in finalize -> detaching");
-                g_th.detach();
-            }
-        }
-        Log::Printf("[rec] stopped: in=%d written=%d dropped=%d file='%s'",
-                    g_framesIn.load(), g_framesOut.load(), g_dropped.load(), g_file);
+        g_run.store(false);
+        g_cv.notify_all();
     }
 
     bool Active() { return g_active.load(std::memory_order_relaxed); }
+    bool Busy() { return g_busy.load(std::memory_order_acquire); }
+    void Shutdown()
+    {
+        Stop();
+        if (g_th.joinable()) g_th.join();
+    }
+
+    bool ShouldCapture()
+    {
+        if (!Active()) return false;
+        const double now = NowSec();
+        if (now < g_nextCapture) return false;
+        const double period = 1.0 / (double)g_fps;
+        g_nextCapture = g_nextCapture <= 0.0 || now - g_nextCapture > period
+            ? now + period : g_nextCapture + period;
+        std::unique_lock<std::mutex> lock(g_mx, std::try_to_lock);
+        if (!lock.owns_lock() || g_q.size() >= 3)
+        {
+            g_dropped.fetch_add(1, std::memory_order_relaxed);
+            return false;
+        }
+        return true;
+    }
 
     void PushPixels(const void* data, int w, int h, int stride, bool swapRB)
     {
@@ -806,20 +845,20 @@ namespace GameRecorder
         // 保证任何窗口尺寸都录得进去。
         const int ew = w & ~1, eh = h & ~1;
         if (ew < 2 || eh < 2) return;
-        g_swapRB.store(swapRB, std::memory_order_relaxed);
+        if (stride < w * 4) return;
         const size_t need = (size_t)ew * 4 * eh;
         std::vector<uint8_t> buf;
         {
-            std::lock_guard<std::mutex> lk(g_mx);
+            std::unique_lock<std::mutex> lk(g_mx, std::try_to_lock);
+            if (!lk.owns_lock() || g_q.size() >= 3)
+            {
+                g_dropped.fetch_add(1, std::memory_order_relaxed);
+                return;
+            }
             if (!g_pool.empty())
             {
                 buf.swap(g_pool.back());
                 g_pool.pop_back();
-            }
-            else if (g_q.size() >= 3)
-            {
-                g_dropped.fetch_add(1, std::memory_order_relaxed);
-                return;
             }
         }
         if (buf.size() != need) buf.resize(need);
@@ -829,10 +868,19 @@ namespace GameRecorder
             for (int y = 0; y < eh; y++)
                 memcpy(buf.data() + (size_t)y * row, s + (size_t)y * stride, row);
         }
-        g_w = ew; g_h = eh;    // 工作线程在写第一帧前读取（Start 后不再改尺寸）
         {
-            std::lock_guard<std::mutex> lk(g_mx);
-            g_q.push_back(std::move(buf));
+            std::unique_lock<std::mutex> lk(g_mx, std::try_to_lock);
+            if (!lk.owns_lock() || !Active() || g_q.size() >= 3)
+            {
+                g_dropped.fetch_add(1, std::memory_order_relaxed);
+                return;
+            }
+            VideoFrame frame;
+            frame.pixels = std::move(buf);
+            frame.width = ew; frame.height = eh;
+            frame.swapRB = swapRB;
+            frame.time = NowSec();
+            g_q.push_back(std::move(frame));
             g_cv.notify_one();
         }
         g_framesIn.fetch_add(1, std::memory_order_relaxed);
@@ -845,8 +893,7 @@ namespace GameRecorder
         if (framesIn)      *framesIn = fin;
         if (framesWritten) *framesWritten = fout;
         if (dropped)       *dropped = g_dropped.load(std::memory_order_relaxed);
-        if (seconds)       *seconds = (g_active.load(std::memory_order_relaxed) && g_t0 > 0.0)
-                                           ? (NowSec() - g_t0) : 0.0;
+        if (seconds)       *seconds = g_seconds.load(std::memory_order_relaxed);
         // 采了很多帧却一帧都没进编码器（编码器卡死 / 磁盘不可写）：给出明确原因，
         //   不要让用户对着 "0/N" 干瞪眼。
         if (g_active.load(std::memory_order_relaxed) && fin > 120 && fout == 0)

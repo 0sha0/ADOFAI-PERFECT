@@ -1,0 +1,166 @@
+[
+  {
+    "name": "air_hit_great_1",
+    "duration": 0.5
+  },
+  {
+    "name": "air_hit_great_2",
+    "duration": 0.5
+  },
+  {
+    "name": "air_hit_great_3",
+    "duration": 0.5
+  },
+  {
+    "name": "air_hit_great_fever_1",
+    "duration": 0.5
+  },
+  {
+    "name": "air_hit_great_fever_2",
+    "duration": 0.5
+  },
+  {
+    "name": "air_hit_hurt",
+    "duration": 0.23333333432674408
+  },
+  {
+    "name": "air_hit_perfect_1",
+    "duration": 0.5
+  },
+  {
+    "name": "air_hit_perfect_2",
+    "duration": 0.5
+  },
+  {
+    "name": "air_hit_perfect_3",
+    "duration": 0.5
+  },
+  {
+    "name": "air_hit_perfect_4",
+    "duration": 0.5
+  },
+  {
+    "name": "air_hit_perfect_fever_1",
+    "duration": 0.5
+  },
+  {
+    "name": "air_hit_perfect_fever_2",
+    "duration": 0.5
+  },
+  {
+    "name": "air_hit_perfect_fever_3",
+    "duration": 0.5
+  },
+  {
+    "name": "air_press_end",
+    "duration": 0.13333334028720856
+  },
+  {
+    "name": "air_press_hurt",
+    "duration": 0.13333334028720856
+  },
+  {
+    "name": "die",
+    "duration": 2
+  },
+  {
+    "name": "double_hit_1",
+    "duration": 0.4333333373069763
+  },
+  {
+    "name": "double_hit_2",
+    "duration": 0.4333333373069763
+  },
+  {
+    "name": "down_hit",
+    "duration": 0.3333333432674408
+  },
+  {
+    "name": "down_press_hit",
+    "duration": 1.0666667222976685
+  },
+  {
+    "name": "hurt",
+    "duration": 0.23333333432674408
+  },
+  {
+    "name": "in",
+    "duration": 4.266666889190674
+  },
+  {
+    "name": "jump",
+    "duration": 0.46666666865348816
+  },
+  {
+    "name": "jump_hurt",
+    "duration": 0.46666666865348816
+  },
+  {
+    "name": "press",
+    "duration": 1.0666667222976685
+  },
+  {
+    "name": "road_hit_great_1",
+    "duration": 0.3333333432674408
+  },
+  {
+    "name": "road_hit_great_2",
+    "duration": 0.3333333432674408
+  },
+  {
+    "name": "road_hit_great_3",
+    "duration": 0.3333333432674408
+  },
+  {
+    "name": "road_hit_great_fever_1",
+    "duration": 0.3333333432674408
+  },
+  {
+    "name": "road_hit_great_fever_2",
+    "duration": 0.3333333432674408
+  },
+  {
+    "name": "road_hit_miss",
+    "duration": 0.20000000298023224
+  },
+  {
+    "name": "road_hit_perfect_1",
+    "duration": 0.3333333432674408
+  },
+  {
+    "name": "road_hit_perfect_2",
+    "duration": 0.3333333432674408
+  },
+  {
+    "name": "road_hit_perfect_3",
+    "duration": 0.3333333432674408
+  },
+  {
+    "name": "road_hit_perfect_4",
+    "duration": 0.3333333432674408
+  },
+  {
+    "name": "road_hit_perfect_fever_1",
+    "duration": 0.3333333432674408
+  },
+  {
+    "name": "road_hit_perfect_fever_2",
+    "duration": 0.3333333432674408
+  },
+  {
+    "name": "road_hit_perfect_fever_3",
+    "duration": 0.3333333432674408
+  },
+  {
+    "name": "run",
+    "duration": 0.5333333611488342
+  },
+  {
+    "name": "up_hit",
+    "duration": 0.5
+  },
+  {
+    "name": "up_press_hit",
+    "duration": 0.800000011920929
+  }
+]

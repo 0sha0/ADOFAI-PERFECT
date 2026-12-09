@@ -1,11 +1,13 @@
 #include "Chart4K.h"
 #include "ChartCore.h"
+#include "MuseInput.h"
 #include "AdoGen.h"
 #include "GameRecorder.h"
 #include "CheatState.h"
 #include "MonoApi.h"
 #include "GameBridge.h"
 #include "GameDetour.h"
+#include "EditorDisplay.h"
 #include "Lang.h"
 #include "Log.h"
 #include "RenderHook.h"
@@ -34,6 +36,7 @@
 #include <random>
 #include <memory>
 #include <initializer_list>
+#include <limits>
 
 // RenderHook 提供的统一贴图加载（DX11 / D3D12 自适应）
 void* RenderHook_LoadTexture(const char* path);
@@ -64,7 +67,7 @@ namespace Chart4K
 
     // ---------------- 用户设置（按键位模式分组：0=4K 1=5K 2=6K 3=10K） ----------------
     //   0=4K 1=5K 2=6K 3=10K 4=16K(PAD) 5=CATCH(8 吸附区) 6=8K(ASDF|JKL;) 7=OSU(2 个点击键 Z/X)
-    const int kLanesOf[kModeN] = { 4, 5, 6, 10, 16, 8, 8, 2 };
+    const int kLanesOf[kModeN] = { 4, 5, 6, 10, 16, 8, 8, 2, 2, 1, 2 };
     // 转换风格：经典 = 原每模式引擎；叠/技/乱/切 = 四套独立算法
     enum ConvStyle { kStyleClassic = 0, kStyleJack = 1, kStyleTech = 2, kStyleRandom = 3, kStyleTrill = 4,
                      kStyleAdo = 5 };   // 冰火手法（ADOFAI）：轮指(混F/插J/插DF) / 交互 / 押轮拆手
@@ -109,6 +112,7 @@ namespace Chart4K
         if (mi == kModeCatch) return kCatchStyleNames[style];
         if (mi == kModeOsu)   return kOsuStyleNames[style];
         if (mi == kModePad)   return kPadStyleNames[style];
+        if (mi == kModeDancingLine || mi == kModeMuseDash) return NativeStyleName(mi, style);
         return kStyleNames[style];
     }
     const char* ModeDesc(int mi)
@@ -123,6 +127,9 @@ namespace Chart4K
         case 5:  return ModeDescCatch();
         case 6:  return ModeDesc8K();
         case 7:  return ModeDescOsu();
+        case 8:  return ModeDescTaiko();
+        case 9:  return DancingLineDescription();
+        case 10: return MuseDashDescription();
         default: return ModeDesc4K();
         }
     }
@@ -141,10 +148,14 @@ namespace Chart4K
         { 'A', 'S', 'D', 'F', 'J', 'K', 'L', 0xBA, 0, 0, 0, 0, 0, 0, 0, 0 },
         // OSU：两个点击键（osu! 默认 Z / X）；鼠标左/右键同时可用
         { 'Z', 'X', 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 },
+        // TAIKO：页面采用任意键接鼓；保留默认键仅供通用配置/迁移读取，不参与判定
+        { 'X', 'Z', 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 },
     };
     static std::atomic<bool> s_en[kModeN] = { { false }, { false }, { false }, { false }, { false }, { false }, { false }, { false } };  // 八模式互斥
-    static std::atomic<int>  s_speed[kModeN]    = { { 4 }, { 5 }, { 6 }, { 7 }, { 6 }, { 5 }, { 6 }, { 6 } };   // Malody 式流速
+    static std::atomic<int>  s_speed[kModeN]    = { { 4 }, { 5 }, { 6 }, { 7 }, { 6 }, { 5 }, { 6 }, { 6 }, { 4 }, { 4 }, { 5 } };   // Malody 式流速
     static std::atomic<int>  s_offsetMS[kModeN] = { { 0 }, { 0 }, { 0 }, { 0 }, { 0 }, { 0 }, { 0 }, { 0 } };   // 额外延迟补偿
+    static std::atomic<int> s_taikoDim{ 25 }, s_taikoScale{ 100 };
+    static std::atomic<int> s_nativeDim[2] = { 35, 35 }, s_nativeScale[2] = { 100, 100 };
     static std::atomic<int>  s_style[kModeN]    = { { 0 }, { 0 }, { 0 }, { 0 }, { 0 }, { 0 }, { 0 }, { 0 } };   // 转换风格（ConvStyle）
     static std::atomic<bool> s_upHide[kModeN]   = { { false }, { false }, { false }, { false }, { false }, { false }, { false }, { false } };  // 上隐
     static std::atomic<bool> s_dnHide[kModeN]   = { { false }, { false }, { false }, { false }, { false }, { false }, { false }, { false } };  // 下隐
@@ -158,10 +169,12 @@ namespace Chart4K
     static std::atomic<bool> s_recOn{ false };     // 录制开关
     static std::atomic<bool> s_recAuto{ true };    // 录制跟随游戏自动开始/停止
     static std::atomic<bool> s_recPaused{ false }; // 录制暂停（结束当前分段，恢复时写新文件）
+    static std::atomic<unsigned> s_recRequestSerial{ 0 };
     static std::atomic<int>  s_recFps{ 60 };       // 录制帧率
     static std::atomic<int>  s_recMbps{ 20 };      // 录制码率（Mbps）
     static char s_recDir[MAX_PATH * 2] = { 0 };    // 录制输出目录（默认 <DLL目录>\records）
     static void RecCfgLoadOnce();
+    static void ModeCfgSave();
 
     // 冰与火宏模式（原生关卡内按键代打）
     //   逆向证据：scrController.ProcessKeyInputs → scrPlayer.Simulated_PlayerControl_Update
@@ -170,6 +183,12 @@ namespace Chart4K
     //   引擎在 GameDetour 的输入钩子里每帧跑一次（游戏主线程），只写"本工具的虚拟键"，
     //   不注入系统输入、不改游戏内存。
     static std::atomic<bool> s_macroFire{ false };      // 参与模式：冰与火（原生关卡）
+    static std::atomic<bool> s_realKbOn{ false };       // 真实键盘宏：用 SendInput 物理按键
+    static std::atomic<int>  s_realKbJitter{ 100 };     // 真实键盘抖动倍率 0..100%
+    static std::atomic<int>  s_realKbVk[10] = {
+        { 'A' }, { 'S' }, { 'D' }, { 'F' }, { 'G' },
+        { 'H' }, { 'J' }, { 'K' }, { 'L' }, { 0xBA }
+    };
     static std::atomic<bool> s_fireDown{ false };       // 本帧虚拟键按下（GetKeyDown）
     static std::atomic<bool> s_fireHeld{ false };       // 虚拟键保持（GetKey）
     static std::atomic<bool> s_fireUp{ false };         // 本帧虚拟键抬起（GetKeyUp）
@@ -203,6 +222,7 @@ namespace Chart4K
     // 冰火手法（拆手序）旋钮：最大硬抗 BPM（越低越偏轮指）/ 轮指方向（0 外轮 K J·D F，1 内轮 J K·F D）
     static std::atomic<int>   s_hardResist[kModeN] = { { 840 }, { 840 }, { 840 }, { 840 }, { 840 }, { 840 }, { 840 }, { 840 } };
     static std::atomic<int>   s_innerRoll[kModeN]  = { { 0 }, { 0 }, { 0 }, { 0 }, { 0 }, { 0 }, { 0 }, { 0 } };
+    static std::atomic<bool>  s_leftHanded[kModeN] = { { false }, { false }, { false }, { false }, { false }, { false }, { false }, { false } };
     // CATCH v2：漏音即死 / 接盘宽度（千分比，160 = 屏宽 16%）
     static std::atomic<bool>  s_catchKill[kModeN]   = { { true }, { true }, { true }, { true }, { true }, { true }, { true }, { true } };
     static std::atomic<int>   s_catchPlateW[kModeN] = { { 160 }, { 160 }, { 160 }, { 160 }, { 160 }, { 160 }, { 160 }, { 160 } };
@@ -223,6 +243,7 @@ namespace Chart4K
         { { 0x41 }, { 0x53 }, { 0x44 }, { 0x46 }, { 0x4A }, { 0x4B }, { 0x4C }, { 0xBA } },
         { { 'A' }, { 'S' }, { 'D' }, { 'F' }, { 'J' }, { 'K' }, { 'L' }, { 0xBA } },
         { { 'Z' }, { 'X' } },
+        { { 'X' }, { 'Z' } },
     };
     static int  s_draft[kModeN][kMaxLanes] = {
         { 'D', 'F', 'J', 'K', 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 },
@@ -234,9 +255,10 @@ namespace Chart4K
         { 0x41, 0x53, 0x44, 0x46, 0x4A, 0x4B, 0x4C, 0xBA, 0, 0, 0, 0, 0, 0, 0, 0 },
         { 'A', 'S', 'D', 'F', 'J', 'K', 'L', 0xBA, 0, 0, 0, 0, 0, 0, 0, 0 },
         { 'Z', 'X', 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 },
+        { 'X', 'Z', 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 },
     };
     static bool s_keyEdit[kModeN] = { false, false, false, false, false, false, false, false };  // 是否处于编辑（未确认）状态
-    static int  s_keyCap[kModeN]  = { -1, -1, -1, -1, -1, -1, -1, -1 };              // 正在等待新键的槽位
+    static int  s_keyCap[kModeN]  = { -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1 };              // 正在等待新键的槽位
     static bool s_keyInit[kModeN] = { false, false, false, false, false, false, false, false };
     static void KeyName(int vk, char* out, size_t n);   // 定义在下方（键位编辑）
 
@@ -308,6 +330,14 @@ namespace Chart4K
     struct Note
     {
         double time = 0;     // 命中时刻（song 秒）
+        double sourceTime = 0.0;
+        double sourceEndTime = 0.0;
+        int tapStart = 0;
+        int tapEnd = 1;
+        int osuNumber = 1;
+        int osuCombo = 0;
+        double osuJudgedAt = -1e9;
+        int osuKind = -1;
         int    lane = 0;     // 4K: 0=D 1=F 2=J 3=K ／ 6K: 0=S 1=D 2=F 3=J 4=K 5=L
         float  hold = 0.f;   // >0 = 长按（秒）
         int    dir = 0;      // -1 CCW / +1 CW (debug)
@@ -315,6 +345,8 @@ namespace Chart4K
     };
     static std::mutex s_notesMutex;
     static std::vector<Note> s_notes;
+    static std::vector<NativeVisualNote> s_nativeVisualNotes;
+    static std::vector<double> s_assistResults;
     static void* s_chartKey = nullptr;   // 谱面识别键（List._items 指针）
     static int   s_chartFloorN = 0;      // 谱面识别键（地砖数：防止指针地址复用误判为同谱）
     static std::atomic<bool> s_forceChartRebuild{ false };   // 强制重建（进入新关卡/内容指纹变化）
@@ -382,6 +414,7 @@ namespace Chart4K
     {
         std::lock_guard<std::mutex> lk(s_biasMutex);
         s_biasCount = 0; s_biasHead = 0;
+        s_autoCalN = 0;
     }
     static double BiasAvgMs(int* nOut = nullptr)
     {
@@ -2097,6 +2130,10 @@ namespace Chart4K
     struct Ev
     {
         double t    = 0.0;    // 音符时刻（song 秒）
+        double sourceTime = 0.0;
+        double sourceEndTime = 0.0;
+        int tapStart = 0;
+        int tapEnd = 1;
         double dt   = 0.0;    // 与上一音间隔
         double turn = 0.0;    // 本音回转角（弧度）
         int    dir  = 1;      // -1 = CCW / +1 = CW
@@ -2461,6 +2498,7 @@ namespace Chart4K
             const int mr = ModeSettingGet(g.mode, 11);        // 最大硬抗 BPM（越低越偏轮指）
             if (mr >= 300 && mr <= 1100) cfg.maxHardResistBpm = (double)mr;
             cfg.outerRoll = (ModeSettingGet(g.mode, 12) != 1);   // 0/缺省 = 外轮 K J / D F
+            cfg.leftHanded = (ModeSettingGet(g.mode, 17) == 1);
         }
         std::vector<AdoGen::Lane> al;
         AdoGen::Stats ast;
@@ -2955,7 +2993,7 @@ namespace Chart4K
         double prevTe = -1e9;
         int    holdCoverIdx = -1;      // 该下标砖的拍点由上一块长按的松手完成
         int    lastHoldEv = -1;        // 最近一条长按事件（链式合并用）
-        for (int i = 1; i < n; i++)
+        for (int i = 1; i < n && !IsNativeReadMode(midx); i++)
         {
             const RawFloor& r = fl[i];
             bool covered = false;      // true = 该砖的拍点由松手拍覆盖，不再出键
@@ -3012,6 +3050,8 @@ namespace Chart4K
             {
                 Ev e;
                 e.t    = t0;
+                e.sourceTime = t0;
+                e.tapEnd = std::max(1, r.taps);
                 e.dt   = e.t - prevTe;
                 e.turn = turn / tapsOrig;
                 e.dir  = dir;
@@ -3056,6 +3096,9 @@ namespace Chart4K
             {
                 Ev e;
                 e.t    = t0 + (t1 - t0) * (double)k / (double)taps;
+                e.sourceTime = t0;
+                e.tapStart = k * std::max(1, r.taps) / taps;
+                e.tapEnd = (k + 1) * std::max(1, r.taps) / taps;
                 e.dt   = e.t - prevTe;
                 e.turn = turn / taps;
                 e.dir  = dir;
@@ -3065,11 +3108,52 @@ namespace Chart4K
             }
         }
 
+        if (IsNativeReadMode(midx))
+        {
+            std::vector<NativeVisualNote> nativeNotes;
+            BuildNativeReadNotes(fl, n, g_clockSongUnits, nativeNotes);
+            for (const NativeVisualNote& note : nativeNotes)
+            {
+                Ev event;
+                event.t = note.time;
+                event.sourceTime = note.sourceTime;
+                event.dt = event.t - prevTe;
+                event.dir = note.direction;
+                event.turn = note.turn;
+                event.tapEnd = note.taps;
+                event.hold = note.hold;
+                prevTe = event.t;
+                evs.push_back(event);
+            }
+        }
+
+        if (midx == kModeOsu && !evs.empty())
+        {
+            std::vector<Ev> readable;
+            readable.reserve(evs.size());
+            const double minGap = 1.0 / (double)OsuDensity();
+            for (const Ev& event : evs)
+            {
+                if (!readable.empty() && event.t - readable.back().t < minGap)
+                {
+                    readable.back().sourceEndTime = event.sourceTime;
+                    readable.back().tapEnd = std::max(readable.back().tapEnd, event.tapEnd);
+                    continue;
+                }
+                Ev next = event;
+                next.sourceEndTime = next.sourceTime;
+                next.dt = readable.empty() ? event.dt : next.t - readable.back().t;
+                readable.push_back(next);
+            }
+            evs.swap(readable);
+        }
+
         // ---- 第二遍：分键 ----
         //   经典：4K/5K/6K/10K 四套独立引擎（各自的手型 / 连打语汇）
         //   叠/技/乱/切：四套独立风格算法（同一谱面 + 模式 + 风格 → 稳定输出）
         std::vector<int> lanes(evs.size(), 0);
         std::vector<std::vector<int>> chordExtra;   // 押：每事件的追加键（同刻多键）
+        std::vector<int> osuNumber, osuCombo;
         std::vector<float> catchX;                  // CATCH：每事件的连续横向坐标（无轨道雨）
         std::vector<float> osuX, osuY;              // OSU：每事件在 512x384 判定场上的落点（归一化 0..1）
         if (midx == 5)
@@ -3115,6 +3199,8 @@ namespace Chart4K
             // 转向 / 幅度 → 512x384 判定场落点；lanes 只记"哪只手点"（0/1，供统计）。
             osuX.assign(evs.size(), 0.5f);
             osuY.assign(evs.size(), 0.5f);
+            osuNumber.assign(evs.size(), 1);
+            osuCombo.assign(evs.size(), 0);
             std::vector<PadEv> oevs(evs.size());
             for (size_t i = 0; i < evs.size(); i++)
             {
@@ -3128,7 +3214,13 @@ namespace Chart4K
             std::vector<int> holdIdx(evs.size(), 0);
             GenerateOsu(oevs.data(), (int)oevs.size(), style,
                         (int)s_level.load(std::memory_order_relaxed),
-                        osuX.data(), osuY.data(), lanes.data(), holdIdx.data());
+                        osuX.data(), osuY.data(), lanes.data(), holdIdx.data(),
+                        osuNumber.data(), osuCombo.data());
+        }
+        else if (IsNativeReadMode(midx))
+        {
+            for (size_t index = 0; index < evs.size(); index++)
+                lanes[index] = evs[index].dir < 0 ? 1 : 0;
         }
         else if (style == kStyleClassic)
         {
@@ -3165,6 +3257,7 @@ namespace Chart4K
         //   长按尾端的那个音换到另一只手/另一键，保证物理可打。
         for (size_t i = 0; i + 1 < evs.size(); i++)
         {
+            if (IsNativeReadMode(midx)) break;
             if (evs[i].hold <= 0.f) continue;
             const double tail = evs[i].t + (double)evs[i].hold;
             if (fabs(evs[i + 1].t - tail) > 0.012) continue;    // 不是紧贴尾端
@@ -3190,7 +3283,7 @@ namespace Chart4K
             }
         }
 
-        // ---- 伪双押优化（可选）：把“孤立、极短”的两音合成【同刻真双押】 ----
+        // ---- 伪多押优化（可选）：把贴近的 2/3/4 音合成同刻真押 ----
         //   定义（冰火社区 / biligame wiki「ADOFAI 指南 V2·主要术语」）：
         //     双押/多押 (Pseudo) = ≥2 个「极为接近」的输入点，在游戏中通常表现为
         //     非常尖锐的角度（押轮 Pseudo Rolling = 把 3 键以上的轮指拆成若干组，
@@ -3213,15 +3306,17 @@ namespace Chart4K
         //        正是误判的主要来源）；
         //     ② 极近：本对间隔 <= PseudoDoubleWindowMs()（默认 45ms，>22 音/秒，
         //        人手无法分成两下；与本文件多押展开阈值一致）。
-        //   与快轮 / 轮指的区分（关键，保持不变）：快轮是一串【连续】的小角步；
-        //   伪双押是【单发】的小角步——只要本步的前一步或后一步本身也是“伪双押步”，
-        //   就说明处在小角连发里，一律保持原样（30°+30°+30°… 的轮指绝不会被拆成
-        //   双押）；此外再补一条时间孤立性：本对两侧的间隔都明显更大，也算单发。
+        //   LaneReader 的 DoublePressMerge 也采用"后音拉到前音时刻"的生成法；
+        //   这里扩展为 2..4 音簇。BPM >= 220 允许三押、>= 320 允许四押，
+        //   同时仍要求整簇是孤立小角步，避免把 30°+30°+30° 的连续轮指误拆成押。
         //   注意：CATCH（无轨雨）用连续横向坐标、没有“轨”的概念，不做此项修正。
         const double kRadToDeg = 180.0 / 3.14159265358979323846;
         const double pdGap     = PseudoDoubleWindowMs() / 1000.0;   // ② 时间自适应上限
+        const double bpmNow    = std::clamp((double)s_bpm.load(std::memory_order_relaxed), 20.0, 1000.0);
+        const int maxPseudoChord = bpmNow >= 320.0 ? 4 : bpmNow >= 220.0 ? 3 : 2;
         std::vector<int> absorb(evs.size(), 0);
-        if (midx != 5 && s_pseudo2[midx].load(std::memory_order_relaxed) > 0 && evs.size() >= 2)
+        if (midx != kModeCatch && midx != kModeOsu && !IsNativeReadMode(midx) &&
+            s_pseudo2[midx].load(std::memory_order_relaxed) > 0 && evs.size() >= 2)
         {
             if (chordExtra.size() < evs.size())
                 chordExtra.assign(evs.size(), std::vector<int>());
@@ -3233,29 +3328,61 @@ namespace Chart4K
                 if (!(g > 0.0) || g > pdGap) return false;      // ② 极近（BPM×speed 自适应）
                 return a > 0.0 && a <= kPDSharpDeg;             // ① 尖锐角（15°/30°/极小角）
             };
-            int nPseudo = 0;
+            int nPseudoChords = 0;
+            int nPseudoKeys = 0;
+            int clusterHist[5] = {};
             for (size_t i = 0; i + 1 < evs.size(); i++)
             {
                 if (absorb[i] || absorb[i + 1]) continue;
-                const double gap = evs[i + 1].t - evs[i].t;
-                if (!(gap > 0.0) || gap > pdGap) continue;       // ② 极近
                 if (!isPDStep((long long)i)) continue;           // ① 尖锐角
-                if (lanes[i + 1] == lanes[i]) continue;          // 同键无法构成双押
-                // 单发判定 —— 前后两步都不是伪双押步（不是小角连发/轮指），或时间上孤立
-                const bool singleStep = !isPDStep((long long)i - 1) && !isPDStep((long long)i + 1);
+                if (evs[i].hold > 0.f) continue;                 // 长按头不移动
+                size_t j = i;
+                double maxAngle = 0.0;
+                while ((int)(j - i + 1) < maxPseudoChord && j + 1 < evs.size())
+                {
+                    if (!isPDStep((long long)j) || absorb[j + 1] || evs[j + 1].hold > 0.f)
+                        break;
+                    int nextLane = lanes[j + 1];
+                    bool duplicate = false;
+                    for (size_t k = i; k <= j; k++)
+                        if (lanes[k] == nextLane) duplicate = true;
+                    if (duplicate) break;
+                    maxAngle = std::max(maxAngle,
+                        std::abs((double)evs[j].turn * kRadToDeg));
+                    j++;
+                }
+                const int chordN = (int)(j - i + 1);
+                if (chordN < 2) continue;
+
                 const double gPrev = (i > 0) ? (evs[i].t - evs[i - 1].t) : 1e9;
-                const double gNext = (i + 2 < evs.size()) ? (evs[i + 2].t - evs[i + 1].t) : 1e9;
-                const double need = std::max(gap * 2.0, 0.070);  // 两侧都明显更大 = 单发
+                const double gNext = (j + 1 < evs.size()) ? (evs[j + 1].t - evs[j].t) : 1e9;
+                const double span = evs[j].t - evs[i].t;
+                const double need = std::max(span * 1.25, 0.070);
                 const bool isolated = (gPrev >= need && gNext >= need);
-                if (!(singleStep || isolated)) continue;
-                // 生成式：把 i+1 并进 i 的同刻双押（两个不同的键、同一时刻）
-                chordExtra[i].push_back(lanes[i + 1]);
-                absorb[i + 1] = 1;
-                nPseudo++;
+                if (chordN == 2)
+                {
+                    const bool singleStep = !isPDStep((long long)i - 1) && !isPDStep((long long)i + 1);
+                    if (!(singleStep || isolated)) continue;
+                }
+                else if (!isolated && maxAngle > 5.0)
+                {
+                    continue;
+                }
+
+                // 误差修正：后音不再单独消费，全部拉到首音同一时刻。
+                for (size_t k = i + 1; k <= j; k++)
+                {
+                    chordExtra[i].push_back(lanes[k]);
+                    absorb[k] = 1;
+                }
+                nPseudoChords++;
+                nPseudoKeys += chordN - 1;
+                clusterHist[std::min(chordN, 4)]++;
             }
-            if (nPseudo > 0)
-                Log::Printf("[%dK] pseudo-double: merged %d near-simultaneous sharp pairs (window %.0f ms) into true chords",
-                            cols, nPseudo, pdGap * 1000.0);
+            if (nPseudoChords > 0)
+                Log::Printf("[%dK] pseudo-multi: %d chords / %d extra keys (2=%d 3=%d 4=%d, %.0f BPM, window %.0f ms)",
+                            cols, nPseudoChords, nPseudoKeys, clusterHist[2], clusterHist[3],
+                            clusterHist[4], bpmNow, pdGap * 1000.0);
         }
 
         std::vector<Note> notes;
@@ -3278,6 +3405,16 @@ namespace Chart4K
             if (lane >= cols) lane = cols - 1;
             Note nt;
             nt.time = e.t;
+            nt.sourceTime = e.sourceTime;
+            nt.sourceEndTime = std::max(e.sourceTime, e.sourceEndTime);
+            nt.tapStart = e.tapStart;
+            nt.tapEnd = e.tapEnd;
+            if (midx == kModeOsu)
+            {
+                nt.osuNumber = osuNumber[i];
+                nt.osuCombo = osuCombo[i];
+                nt.tapStart = 0;
+            }
             nt.lane = lane;
             nt.hold = e.hold;
             nt.dir  = e.dir;
@@ -3394,14 +3531,34 @@ namespace Chart4K
             }
         }
 
+        std::vector<NativeVisualNote> visualNotes;
+        if (midx == kModeDancingLine || midx == kModeMuseDash)
+        {
+            visualNotes.reserve(notes.size());
+            for (const Note& note : notes)
+            {
+                NativeVisualNote visual;
+                visual.time = note.time;
+                visual.sourceTime = note.sourceTime;
+                visual.hold = note.hold;
+                visual.turn = note.turn;
+                visual.direction = note.dir;
+                visual.taps = note.tapEnd;
+                visualNotes.push_back(visual);
+            }
+            if (midx == kModeDancingLine) GenerateDancingLine(visualNotes, style);
+            else GenerateMuseDash(visualNotes, style);
+        }
         {
             std::lock_guard<std::mutex> lk(s_notesMutex);
             s_notes.swap(notes);
+            s_nativeVisualNotes.swap(visualNotes);
             s_catchX.swap(noteXOut);
             s_osuX = s_catchX;    // 同一时刻只有一个模式激活：OSU 与 CATCH 共用这份"落点 x"
             s_osuY.swap(noteYOut);
             s_chartSize = (int)s_notes.size();
             s_consumed.assign(s_notes.size(), 0);
+            s_assistResults.assign(s_notes.size(), std::numeric_limits<double>::quiet_NaN());
             s_missed.assign(s_notes.size(), 0);
             s_tailDone.assign(s_notes.size(), 0);
         }
@@ -3560,6 +3717,9 @@ namespace Chart4K
                 s_consumed[i] = past ? 1 : 0;
                 s_missed[i] = 0;
                 s_tailDone[i] = 0;
+                s_assistResults[i] = std::numeric_limits<double>::quiet_NaN();
+                s_notes[i].osuJudgedAt = -1e9;
+                s_notes[i].osuKind = -1;
             }
         }
         s_jdCombo.store(0, std::memory_order_relaxed);
@@ -3573,6 +3733,7 @@ namespace Chart4K
         s_chartGen.fetch_add(1, std::memory_order_relaxed);   // 渲染侧清特效/KPS
         Log::Printf("[4K] judge resync @ %.2fs", clock);
         CatchReset();                                         // 时钟跳变（重开/切关）：同时清 CATCH 状态
+        OsuReset();
     }
     // ---------------- 时钟（渲染线程插值） ----------------
     double WallNow()
@@ -3711,6 +3872,8 @@ namespace Chart4K
         {
             std::lock_guard<std::mutex> lk(s_notesMutex);
             s_notes.clear();
+            s_nativeVisualNotes.clear();
+            s_assistResults.clear();
             s_catchX.clear();
             s_consumed.clear();
             s_missed.clear();
@@ -3831,6 +3994,10 @@ namespace Chart4K
                     // 雨点落线瞬间只要接盘盖住就自动接住（判定走 CatchTick）。
                     s_anyKeyHeld.store(false, std::memory_order_relaxed);
                 }
+                else if (IsNativeReadMode(miCap))
+                {
+                    s_anyKeyHeld.store(false, std::memory_order_relaxed);
+                }
                 else
                 for (int i = 0; i < colsCap; i++)
                 {
@@ -3876,6 +4043,9 @@ namespace Chart4K
         else      ctrl = s_ctrlLastGood.load(std::memory_order_acquire);   // 抗瞬时 null（切场景瞬间）
         CheatState::Status st;
         GameBridge::GetStatusSnapshot(&st);
+        MuseInput::Sample(ActiveModeIndex() == kModeMuseDash && st.bridgeReady && st.controllerAlive &&
+            !st.paused && st.state >= 0 && st.state < 5 &&
+            (st.gameworld || (st.state >= 1 && st.state <= 4)));
 
         // ---- 关卡存在性锁存 ----
         {
@@ -3921,6 +4091,8 @@ namespace Chart4K
             if (!s_notes.empty() || s_chartSize != 0)
             {
                 s_notes.clear();
+                s_nativeVisualNotes.clear();
+                s_assistResults.clear();
                 s_catchX.clear();
                 s_consumed.clear();
                 s_missed.clear();
@@ -4034,6 +4206,28 @@ namespace Chart4K
         s_laneHitBg[lane] = (kind <= 1) ? 1.f : 0.55f;
     }
 
+    static void JudgeRecordTiming(double error)
+    {
+        if (!std::isfinite(error) || fabs(error) > 0.09) return;
+        BiasPush(error);
+        int mode = ActiveModeIndex();
+        if (mode < 0) mode = 0;
+        if (s_autoOff[mode].load(std::memory_order_relaxed) && ++s_autoCalN >= 16)
+        {
+            s_autoCalN = 0;
+            int count = 0;
+            const double average = BiasAvgMs(&count);
+            if (count >= 8 && fabs(average) > 3.0)
+            {
+                const int offset = std::clamp(s_offsetMS[mode].load(std::memory_order_relaxed) +
+                                             (int)lround(average * 0.6), -400, 400);
+                s_offsetMS[mode].store(offset, std::memory_order_relaxed);
+                BiasClear();
+                Log::Printf("[judge] auto offset -> %d ms (avg %.1f ms)", offset, average);
+            }
+        }
+    }
+
     static void JudgePress(int lane, double clock, bool anyLane = false)
     {
         const double win  = JudgeWinMs()  / 1000.0;
@@ -4086,28 +4280,7 @@ namespace Chart4K
         s_jdLastLane.store(lane, std::memory_order_relaxed);
         s_jdLastOff.store(bestDt, std::memory_order_relaxed);
         SkinLua::PushHit(kind, bestDt * 1000.0, lane + 1);   // 皮肤 Lua：OnHit/HitEvent（HitX = 轨号 1 起）
-        if (bestAd <= 0.09)              // 只统计正常范围内的偏差，避免乱按污染校准
-        {
-            BiasPush(bestDt);
-            // 自动调整延迟：每 16 次命中按平均偏差把判定中心往 0 拉（增益 0.6，避免抖动）
-            int miA = ActiveModeIndex();
-            if (miA < 0) miA = 0;
-            if (s_autoOff[miA].load(std::memory_order_relaxed) && ++s_autoCalN >= 16)
-            {
-                s_autoCalN = 0;
-                int bn = 0;
-                double avg = BiasAvgMs(&bn);
-                if (bn >= 8 && fabs(avg) > 3.0)
-                {
-                    int off = s_offsetMS[miA].load(std::memory_order_relaxed) + (int)lround(avg * 0.6);
-                    if (off < -400) off = -400;
-                    if (off > 400)  off = 400;
-                    s_offsetMS[miA].store(off, std::memory_order_relaxed);
-                    BiasClear();
-                    Log::Printf("[judge] auto offset -> %d ms (avg %.1f ms)", off, avg);
-                }
-            }
-        }
+        JudgeRecordTiming(bestDt);
         if (s_hitFx.load(std::memory_order_relaxed))
             JudgePushFx(lane, kind);
     }
@@ -4175,12 +4348,15 @@ namespace Chart4K
     {
         if (halfW <= 1e-6) return 0;
         const double t = adx / halfW;        // 0 = 正中，1 = 接盘边缘
-        if (t <= 0.34) return 0;             // MARVELOUS
-        if (t <= 0.67) return 1;             // PERFECT
+        const int judge = JudgeSet();
+        const double marvRatio = judge == 0 ? 0.25 : (judge == 2 ? 0.45 : 0.34);
+        const double perfectRatio = judge == 0 ? 0.5 : (judge == 2 ? 0.8 : 0.67);
+        if (t <= marvRatio) return 0;
+        if (t <= perfectRatio) return 1;
         return 2;                            // GOOD
     }
 
-    static void CatchPublishPlayTarget(double t, double frac);   // 背景打歌引擎：发布归一化目标偏差（定义见本文件下方）
+    static void CatchPublishPlayTarget(size_t noteIndex, double frac);
 
     int CatchTick(double clock, float plateX, float plateHalfW)
     {
@@ -4195,6 +4371,9 @@ namespace Chart4K
         const int  genNow = s_chartGen.load(std::memory_order_relaxed);
         const bool fresh  = (genNow != s_catchGen);
         s_catchGen = genNow;
+        static double previousClock = -1e9;
+        static float previousPlate = 0.5f;
+        const bool continuous = !fresh && clock > previousClock && clock - previousClock <= 0.2;
         int          missN = 0;
         {
             std::lock_guard<std::mutex> lk(s_notesMutex);
@@ -4203,17 +4382,20 @@ namespace Chart4K
             {
                 if (s_consumed[i] || s_missed[i]) continue;
                 const double dt = s_notes[i].time - clock;
-                if (dt > win) break;                  // 时间有序：后面的更远
-                if (fresh) { s_consumed[i] = 1; continue; }   // 新谱首帧：已过去的音不计 MISS
+                if (dt > 0.0) break;
+                if (fresh && dt < -win) { s_consumed[i] = 1; continue; }
                 const float nx  = (i < (int)s_catchX.size()) ? s_catchX[i] : 0.5f;
-                const float adx = fabsf(nx - plateX);
-                if (adx <= plateHalfW)
+                const double fraction = continuous
+                    ? std::clamp((s_notes[i].time - previousClock) / (clock - previousClock), 0.0, 1.0) : 1.0;
+                const float landingPlate = previousPlate + (plateX - previousPlate) * (float)fraction;
+                const float adx = fabsf(nx - landingPlate);
+                if (dt >= -win && adx <= plateHalfW)
                 {
                     // 接住：判定档按落点离中心的比例给（完全自动计时 → 偏差只体现在位置上）
                     const int kind = CatchKindByDx((double)adx, (double)plateHalfW);
                     s_consumed[i] = 1;
                     s_jdCounts[kind].fetch_add(1, std::memory_order_relaxed);
-                    if (kind <= 2 && adx <= (float)(plateHalfW * 0.34))
+                    if (kind == 0)
                         s_jdGold[kind].fetch_add(1, std::memory_order_relaxed);
                     s_jdTotal.fetch_add(1, std::memory_order_relaxed);
                     s_jdWeight.fetch_add(kJudgeWeight[kind], std::memory_order_relaxed);
@@ -4221,24 +4403,24 @@ namespace Chart4K
                     int mc = s_jdMaxCombo.load(std::memory_order_relaxed);
                     while (combo > mc && !s_jdMaxCombo.compare_exchange_weak(mc, combo)) {}
                     s_jdLastKind.store(kind, std::memory_order_relaxed);
-                    s_jdLastTime.store(clock, std::memory_order_relaxed);
+                    s_jdLastTime.store(s_notes[i].time, std::memory_order_relaxed);
                     s_jdLastLane.store(lane, std::memory_order_relaxed);
-                    s_jdLastOff.store((double)(nx - plateX), std::memory_order_relaxed);
+                    s_jdLastOff.store((double)(nx - landingPlate), std::memory_order_relaxed);
                     s_catchFxX.store(nx, std::memory_order_relaxed);
                     // 快慢方向：落点在接盘中心右侧 = 慢(SLOW)、左侧 = 快(FAST)，
                     // 与背景原关"早/晚"的方向严格一致（同一个符号既发布给打歌引擎，也用于 HUD）。
-                    const double late = (nx >= plateX) ? 1.0 : -1.0;
+                    const double late = (nx >= landingPlate) ? 1.0 : -1.0;
                     s_catchLastDir.store((int)late, std::memory_order_relaxed);
                     {   // 背景打歌引擎的目标偏差（归一化，见 Chart4K.h）：
                         //   MARV=0.20（窗内正中）/ PERFECT=0.42（窗内，仍是 Perfect）/
                         //   GOOD=0.88（超出 Pure 但未出计数窗 → 背景 VeryEarly/VeryLate）
                         const double base = (kind == 0) ? 0.20 : (kind == 1 ? 0.42 : 0.88);
-                        CatchPublishPlayTarget(s_notes[i].time, late * base);
+                        CatchPublishPlayTarget((size_t)i, late * base);
                     }
                     SkinLua::PushHit(kind, (double)adx * 1000.0, lane + 1);
                     if (doFx) JudgePushFx(lane, kind);
                 }
-                else if (dt < -win)
+                else
                 {
                     // 漏音：过了判定窗还没盖住 → MISS（实时反馈 + 断连击）
                     s_missed[i] = 1;
@@ -4247,14 +4429,14 @@ namespace Chart4K
                     s_jdWeight.fetch_add(0.0, std::memory_order_relaxed);
                     s_jdCombo.store(0, std::memory_order_relaxed);
                     s_jdLastKind.store(3, std::memory_order_relaxed);
-                    s_jdLastTime.store(clock, std::memory_order_relaxed);
+                    s_jdLastTime.store(s_notes[i].time, std::memory_order_relaxed);
                     s_jdLastLane.store(lane, std::memory_order_relaxed);
                     s_catchFxX.store(nx, std::memory_order_relaxed);
                     s_catchMissN.fetch_add(1, std::memory_order_relaxed);
                     // 漏音 → 背景原关也 MISS：目标偏差放到"计数窗"之外（1.60 > 1.0），
                     // 背景必吃 TooEarly/TooLate（断连击）；快慢方向交替，避免清一色。
                     s_catchLastDir.store((i & 1) ? 1 : -1, std::memory_order_relaxed);
-                    CatchPublishPlayTarget(s_notes[i].time, ((i & 1) ? 1.0 : -1.0) * 1.60);
+                    CatchPublishPlayTarget((size_t)i, ((i & 1) ? 1.0 : -1.0) * 1.60);
                     SkinLua::PushHit(3, 0.f, lane + 1);
                     if (doFx)
                     {
@@ -4270,6 +4452,8 @@ namespace Chart4K
                 }
             }
         }
+        previousClock = clock;
+        previousPlate = plateX;
         if (missN > 0)
             Log::Printf("[CATCH] miss=%d total-miss=%d clock=%.2f",
                         missN, s_catchMissN.load(std::memory_order_relaxed), clock);
@@ -4327,50 +4511,120 @@ namespace Chart4K
     //     · CATCH PERFECT    → 0.42 → 背景 Perfect（仍在 Pure 窗内）；
     //     · CATCH GOOD       → 0.88 → 背景 VeryEarly/VeryLate（"GOOD"档，带早/晚）；
     //     · 漏音（MISS）     → ±1.60 → 背景 TooEarly/TooLate（断连击 = MISS）。
-    //   归一化单位 = 背景"计数窗(Counted)"半宽（60° × marginScale），符号 = 慢/快。
     //   这是 CATCH 专用的打歌算法（独立于"冰与火宏"，状态/随机源/参数都不共用）。
-    static constexpr int kCatchPubN = 96;
-    struct CatchPub { double t; double ms; };
-    static CatchPub       s_catchPub[kCatchPubN];
-    static bool           s_catchPubInit = false;
-    static unsigned       s_catchPubW = 0;
-    static std::mutex     s_catchPubMx;
     static std::atomic<int> s_catchPlayAcc{ 100 };   // 打歌精准度 0..100（把 CATCH 偏差带到背景的比例）
     // CATCH 自己的拟人抖动（0..100%）。**独立于「宏模式」页的抖动幅度**：CATCH 是
     // 独立算法，不该被宏页的参数牵着走。只有 GOOD / MISS 档吃这个抖动（见 GameDetour）。
     static std::atomic<int> s_catchJitter{ 50 };
 
-    static void CatchPublishPlayTarget(double t, double frac)
+    static void CatchPublishPlayTarget(size_t noteIndex, double frac)
     {
-        std::lock_guard<std::mutex> lk(s_catchPubMx);
-        if (!s_catchPubInit)
-        {
-            for (int i = 0; i < kCatchPubN; i++) { s_catchPub[i].t = -1e18; s_catchPub[i].ms = 0.0; }
-            s_catchPubInit = true;
-        }
-        CatchPub& e = s_catchPub[s_catchPubW % kCatchPubN];
-        e.t  = t;
-        e.ms = frac;
-        s_catchPubW++;
+        if (noteIndex < s_assistResults.size()) s_assistResults[noteIndex] = frac;
     }
 
-    // 打歌引擎按"当前歌曲时刻"取最近的一条 CATCH 判定（窗口 0.40s；找不到返回 false）
-    bool CatchPlayTargetFrac(double songTime, double* outFrac)
+    int TaikoNotes(TaikoHit* out, int cap, double minT, double maxT)
     {
-        if (!outFrac) return false;
-        std::lock_guard<std::mutex> lk(s_catchPubMx);
-        if (!s_catchPubInit) return false;
-        double best = 0.0, bestD = 0.40;
-        bool   found = false;
-        for (int i = 0; i < kCatchPubN; i++)
+        if (!out || cap <= 0) return 0;
+        GameBridge::FireCtx context;
+        const bool nativeProgress = GameBridge::ReadFireCtx(&context) && context.ok && context.inControl;
+        const double nextTime = g_clockSongUnits ? context.nextTime : context.nextPitchTime;
+        std::lock_guard<std::mutex> lock(s_notesMutex);
+        auto first = std::lower_bound(s_notes.begin(), s_notes.end(), minT,
+            [](const Note& note, double time) { return note.time < time; });
+        if (first != s_notes.begin() && (first - 1)->time + (first - 1)->hold >= minT) --first;
+        int count = 0;
+        for (size_t index = (size_t)(first - s_notes.begin()); index < s_notes.size() && count < cap; index++)
         {
-            const double t = s_catchPub[i].t;
-            if (t < -1e17) continue;
-            const double d = fabs(t - songTime);
-            if (d < bestD) { bestD = d; best = s_catchPub[i].ms; found = true; }
+            const Note& note = s_notes[index];
+            if (note.time > maxT) break;
+            const bool passed = nativeProgress && context.hasNext &&
+                (note.sourceTime < nextTime - 0.0001 ||
+                 (fabs(note.sourceTime - nextTime) <= 0.0001 && note.tapEnd <= context.tapsCompleted));
+            out[count++] = { note.time, -1.0, note.hold, note.lane, -1, (uint8_t)(passed ? 1 : 0) };
         }
-        if (found) *outFrac = best;
-        return found;
+        return count;
+    }
+
+    int TaikoDimGet() { return s_taikoDim.load(std::memory_order_relaxed); }
+    void TaikoDimSet(int value) { s_taikoDim.store(std::clamp(value, 0, 100), std::memory_order_relaxed); ModeCfgSave(); }
+    int TaikoScaleGet() { return s_taikoScale.load(std::memory_order_relaxed); }
+    void TaikoScaleSet(int value) { s_taikoScale.store(std::clamp(value, 70, 140), std::memory_order_relaxed); ModeCfgSave(); }
+
+    int NativeVisualNotes(NativeVisualNote* out, int cap, double minT, double maxT)
+    {
+        if (!out || cap <= 0 || minT > maxT) return 0;
+        GameBridge::FireCtx context;
+        const bool nativeProgress = GameBridge::ReadFireCtx(&context) && context.ok && context.inControl;
+        const double nextTime = g_clockSongUnits ? context.nextTime : context.nextPitchTime;
+        std::lock_guard<std::mutex> lock(s_notesMutex);
+        auto first = std::lower_bound(s_nativeVisualNotes.begin(), s_nativeVisualNotes.end(), minT,
+            [](const NativeVisualNote& note, double time) { return note.time < time; });
+        if (first != s_nativeVisualNotes.begin()) --first;
+        int count = 0;
+        for (auto current = first; current != s_nativeVisualNotes.end() && count < cap; ++current)
+        {
+            if (current->time > maxT) break;
+            NativeVisualNote note = *current;
+            note.state = nativeProgress && context.hasNext &&
+                (note.sourceTime < nextTime - 0.0001 ||
+                 (fabs(note.sourceTime - nextTime) <= 0.0001 && note.taps <= context.tapsCompleted)) ? 1 : 0;
+            out[count++] = note;
+        }
+        return count;
+    }
+    int NativeDimGet(int mode)
+    {
+        return mode >= kModeDancingLine && mode <= kModeMuseDash ? s_nativeDim[mode - kModeDancingLine].load() : 0;
+    }
+    void NativeDimSet(int mode, int value)
+    {
+        if (mode < kModeDancingLine || mode > kModeMuseDash) return;
+        s_nativeDim[mode - kModeDancingLine].store(std::clamp(value, 0, 100));
+        ModeCfgSave();
+    }
+    int NativeScaleGet(int mode)
+    {
+        return mode >= kModeDancingLine && mode <= kModeMuseDash ? s_nativeScale[mode - kModeDancingLine].load() : 100;
+    }
+    void NativeScaleSet(int mode, int value)
+    {
+        if (mode < kModeDancingLine || mode > kModeMuseDash) return;
+        s_nativeScale[mode - kModeDancingLine].store(std::clamp(value, 70, 140));
+        ModeCfgSave();
+    }
+
+    AssistTargetState AssistPlayTargetForFloor(double entryTime, double pitchTime,
+                                              int tapsCompleted, AssistTarget* out)
+    {
+        if (!out) return AssistTargetState::Pending;
+        *out = AssistTarget{};
+        const double time = g_clockSongUnits ? entryTime : pitchTime;
+        out->time = time;
+        out->tapEnd = tapsCompleted + 1;
+        std::lock_guard<std::mutex> lk(s_notesMutex);
+        if (s_notes.empty()) return AssistTargetState::Pending;
+        const auto first = std::lower_bound(s_notes.begin(), s_notes.end(), time - 0.0001,
+            [](const Note& note, double target) { return note.sourceEndTime < target; });
+        for (auto note = first; note != s_notes.end(); ++note)
+        {
+            if (note->sourceTime > time + 0.0001) break;
+            const bool grouped = note->sourceEndTime > note->sourceTime + 0.0001;
+            if (time < note->sourceTime - 0.0001 || time > note->sourceEndTime + 0.0001 ||
+                (!grouped && (tapsCompleted < note->tapStart || tapsCompleted >= note->tapEnd)))
+                continue;
+            const size_t index = (size_t)(note - s_notes.begin());
+            out->time = note->time;
+            out->tapEnd = note->tapEnd;
+            out->grouped = grouped;
+            if (std::isfinite(s_assistResults[index]))
+            {
+                out->fraction = s_assistResults[index];
+                return AssistTargetState::Judged;
+            }
+            return s_consumed[index] || s_missed[index]
+                       ? AssistTargetState::Skipped : AssistTargetState::Pending;
+        }
+        return AssistTargetState::Skipped;
     }
     int  CatchLastDir() { return s_catchLastDir.load(std::memory_order_relaxed); }
     int  CatchPlayAccGet() { return s_catchPlayAcc.load(std::memory_order_relaxed); }
@@ -4386,12 +4640,15 @@ namespace Chart4K
     //     GREAT/300 = 80-6*OD · OK/100 = 140-8*OD · MEH/50 = 200-10*OD · 超窗 = MISS
     //   命中条件：点击（左/右键 或 Z/X）那一刻，光标落在泡泡半径内且时间在 MEH 窗内。
     //   判定结果同步回背景原关（与 CATCH 共用同一套打歌引擎发布通道）。
-    static std::atomic<float> s_osuCursorX{ 0.5f }, s_osuCursorY{ 0.5f };
+    static std::atomic<float> s_osuCursorX{ 256.f }, s_osuCursorY{ 192.f };
     static std::atomic<int>   s_osuCombo{ 0 }, s_osuMaxCombo{ 0 }, s_osuMissN{ 0 };
     static std::atomic<int>   s_osuOd{ 8 };
     static std::atomic<bool>  s_osuAutoHit[kModeN] =
         { { false }, { false }, { false }, { false }, { false }, { false }, { false }, { false } };  // OSU 自动打（鼠标悬停自动命中）
     static std::atomic<int>   s_osuPreemptMs{ 1200 };   // AR5 起手（osu! AR5 = 1200ms）
+    static std::atomic<int>   s_osuDensity{ 8 };
+    static std::atomic<double> s_osuPreviewStart{ -1.0 };
+    static std::atomic<int> s_osuPreviewGen{ -1 };
     // OSU 自己的拟人抖动（0..100%），同样独立于宏页；只作用于 50 / MISS 判定的背景打歌。
     static std::atomic<int>   s_osuJitter{ 50 };
     // OSU 背景压暗（0..100%）：判定场外的整体暗度 —— 对应 osu! 的 Background dim。
@@ -4409,11 +4666,34 @@ namespace Chart4K
         }
     }
 
+    struct OsuClickState
+    {
+        int keys[4] = {};
+        bool down[4] = {};
+
+        bool Update(const int* currentKeys, const bool* pressed, bool blocked)
+        {
+            bool edge = false;
+            for (int channel = 0; channel < 4; channel++)
+            {
+                if (!blocked && keys[channel] == currentKeys[channel] &&
+                    pressed[channel] && !down[channel]) edge = true;
+                keys[channel] = currentKeys[channel];
+                down[channel] = pressed[channel];
+            }
+            return edge;
+        }
+    };
+
     int OsuTick(double clock, float mx, float my, bool clickEdge, bool clickDown)
     {
         (void)clickDown;
-        s_osuCursorX.store(mx, std::memory_order_relaxed);
-        s_osuCursorY.store(my, std::memory_order_relaxed);
+        const bool macro = s_macroPlay[kModeOsu].load(std::memory_order_relaxed);
+        if (!macro)
+        {
+            s_osuCursorX.store(mx, std::memory_order_relaxed);
+            s_osuCursorY.store(my, std::memory_order_relaxed);
+        }
         const double w0 = OsuWindowMs(0) / 1000.0;
         const double w1 = OsuWindowMs(1) / 1000.0;
         const double w2 = OsuWindowMs(2) / 1000.0;
@@ -4429,16 +4709,18 @@ namespace Chart4K
         for (int i = 0; i < n; i++)
         {
             if (s_consumed[i] || s_missed[i]) continue;
-            const Note& nt = s_notes[i];
-            const double dt = nt.time - clock;          // >0 = 还早（按快）/ <0 = 已过（按慢）
+            Note& nt = s_notes[i];
+            double dt = nt.time - clock;          // >0 = 还早（按快）/ <0 = 已过（按慢）
             if (dt > w2) break;                         // 时间有序：后面的更远
-            if (fresh) { s_consumed[i] = 1; continue; } // 新谱首帧：只静默跳过"已经过去"的音
+            if (fresh && dt < -w2) { s_consumed[i] = 1; continue; }
             const float nx = (i < (int)s_osuX.size()) ? s_osuX[i] * 512.f : 256.f;
             const float ny = (i < (int)s_osuY.size()) ? s_osuY[i] * 384.f : 192.f;
-            if (dt < -w2)
+            if (!macro && dt < -w2)
             {
                 // 超窗未点 → MISS（照常显示 / 断连击；不自动返回、不自动重开）
                 s_missed[i] = 1;
+                nt.osuJudgedAt = clock;
+                nt.osuKind = 3;
                 s_jdCounts[3].fetch_add(1, std::memory_order_relaxed);
                 s_jdTotal.fetch_add(1, std::memory_order_relaxed);
                 s_jdWeight.fetch_add(0.0, std::memory_order_relaxed);
@@ -4450,12 +4732,20 @@ namespace Chart4K
                 s_osuMissN.fetch_add(1, std::memory_order_relaxed);
                 s_osuLastDx.store(0.f, std::memory_order_relaxed);
                 s_osuLastDy.store(0.f, std::memory_order_relaxed);
-                CatchPublishPlayTarget(nt.time, ((i & 1) ? 1.0 : -1.0) * 1.60);
+                CatchPublishPlayTarget((size_t)i, ((i & 1) ? 1.0 : -1.0) * 1.60);
                 SkinLua::PushHit(3, 0.f, 1);
                 missN++;
                 continue;
             }
-            if (!clickEdge && !autoHit) break;                 // 没点（且未开自动打）：等下一帧
+            if (macro)
+            {
+                if (dt > 0.0) break;
+                mx = nx; my = ny;
+                s_osuCursorX.store(mx, std::memory_order_relaxed);
+                s_osuCursorY.store(my, std::memory_order_relaxed);
+                dt = 0.0;
+            }
+            if (!macro && !clickEdge && !autoHit) break;                 // 没点（且未开自动打）：等下一帧
             const float dx = mx - nx, dy = my - ny;
             const float dist = sqrtf(dx * dx + dy * dy);
             // 手动点击：允许略微点在圈外（osu! 空点无惩罚）；自动打：光标必须真的压在泡泡上
@@ -4465,6 +4755,8 @@ namespace Chart4K
             const double adt = fabs(dt);
             const int kind = (adt <= w0) ? 0 : (adt <= w1 ? 1 : 2);
             s_consumed[i] = 1;
+            nt.osuJudgedAt = macro ? nt.time : clock;
+            nt.osuKind = kind;
             s_jdCounts[kind].fetch_add(1, std::memory_order_relaxed);
             if (kind == 0 && adt <= 0.020) s_jdGold[0].fetch_add(1, std::memory_order_relaxed);
             s_jdTotal.fetch_add(1, std::memory_order_relaxed);
@@ -4478,18 +4770,19 @@ namespace Chart4K
                 while (combo > jmc && !s_jdMaxCombo.compare_exchange_weak(jmc, combo)) {}
             }
             s_jdLastKind.store(kind, std::memory_order_relaxed);
-            s_jdLastTime.store(clock, std::memory_order_relaxed);
+            s_jdLastTime.store(macro ? nt.time : clock, std::memory_order_relaxed);
             s_jdLastLane.store(0, std::memory_order_relaxed);
-            s_jdLastOff.store(-dt, std::memory_order_relaxed);
+            s_jdLastOff.store(dt, std::memory_order_relaxed);
             s_osuLastDx.store(dx, std::memory_order_relaxed);
             s_osuLastDy.store(dy, std::memory_order_relaxed);
             // 背景原关：GREAT/OK → Perfect（0.20 / 0.42）；MEH → 0.88（VeryEarly/Late = GOOD）
             const double base = (kind == 0) ? 0.20 : (kind == 1 ? 0.42 : 0.88);
             const double late = (dt < 0.0) ? 1.0 : -1.0;   // 按晚 = 慢(+)，按早 = 快(-)
-            CatchPublishPlayTarget(nt.time, late * base);
+            CatchPublishPlayTarget((size_t)i, late * base);
             SkinLua::PushHit(kind, dt * 1000.0, 1);
+            if (clickEdge && !macro) JudgeRecordTiming(dt);
             if (s_hitFx.load(std::memory_order_relaxed)) JudgePushFx(0, kind);
-            break;                                      // 一次点击只算一个泡泡
+            if (!macro) break;                                      // 一次点击只算一个泡泡
         }
         if (missN > 0)
             Log::Printf("[OSU] miss=%d total-miss=%d clock=%.2f", missN,
@@ -4497,23 +4790,81 @@ namespace Chart4K
         return missN;
     }
 
-    int OsuNotes(OsuHit* out, int cap, double minT)
+    int OsuNotes(OsuHit* out, int cap, double minT, double maxT)
     {
         if (!out || cap <= 0) return 0;
         std::lock_guard<std::mutex> lk(s_notesMutex);
         int c = 0;
-        for (size_t i = 0; i < s_notes.size() && c < cap; i++)
+        const auto first = std::lower_bound(s_notes.begin(), s_notes.end(), minT,
+            [](const Note& note, double time) { return note.time < time; });
+        for (size_t i = (size_t)(first - s_notes.begin()); i < s_notes.size() && c < cap; i++)
         {
-            if (s_notes[i].time < minT) continue;
+            if (s_notes[i].time > maxT) break;
             OsuHit h;
             h.t    = s_notes[i].time;
             h.x    = (i < s_osuX.size()) ? s_osuX[i] : 0.5f;
             h.y    = (i < s_osuY.size()) ? s_osuY[i] : 0.5f;
             h.hold = s_notes[i].hold;
             h.state = s_missed[i] ? 2 : (s_consumed[i] ? 1 : 0);
+            h.number = s_notes[i].osuNumber;
+            h.combo = s_notes[i].osuCombo;
+            h.judgedAt = s_notes[i].osuJudgedAt;
+            h.kind = s_notes[i].osuKind;
             out[c++] = h;
         }
         return c;
+    }
+
+    double OsuPresentationClock(double clock)
+    {
+        CheatState::Status status;
+        GameBridge::GetStatusSnapshot(&status);
+        const int mode = ActiveModeIndex();
+        const double preempt = (double)OsuPreemptMs() / 1000.0;
+        if (mode != kModeOsu || status.state != 1 || status.paused)
+        {
+            s_osuPreviewStart.store(-1.0, std::memory_order_relaxed);
+            return clock;
+        }
+        std::lock_guard<std::mutex> lock(s_notesMutex);
+        if (s_notes.empty()) return clock;
+        const int generation = s_chartGen.load(std::memory_order_relaxed);
+        const double now = WallNow();
+        double started = s_osuPreviewStart.load(std::memory_order_relaxed);
+        if (started < 0.0 || s_osuPreviewGen.load(std::memory_order_relaxed) != generation)
+        {
+            started = now;
+            s_osuPreviewStart.store(started, std::memory_order_relaxed);
+            s_osuPreviewGen.store(generation, std::memory_order_relaxed);
+        }
+        return s_notes.front().time - preempt + std::min(now - started, preempt - 0.15);
+    }
+
+    bool OsuReadyForStart()
+    {
+        const int mode = ActiveModeIndex();
+        if (mode != kModeOsu) return true;
+        const double preempt = (double)OsuPreemptMs() / 1000.0;
+        const double started = s_osuPreviewStart.load(std::memory_order_relaxed);
+        return started >= 0.0 && WallNow() - started >= preempt;
+    }
+
+    int OsuDensity() { return s_osuDensity.load(std::memory_order_relaxed); }
+    void OsuDensitySet(int notesPerSecond)
+    {
+        const int density = std::clamp(notesPerSecond, 4, 20);
+        if (s_osuDensity.exchange(density, std::memory_order_relaxed) != density)
+            s_forceChartRebuild.store(true, std::memory_order_relaxed);
+    }
+
+    float OsuAccuracy()
+    {
+        const int total = s_jdTotal.load(std::memory_order_relaxed);
+        if (total <= 0) return 100.0f;
+        const int points = s_jdCounts[0].load(std::memory_order_relaxed) * 300 +
+                           s_jdCounts[1].load(std::memory_order_relaxed) * 100 +
+                           s_jdCounts[2].load(std::memory_order_relaxed) * 50;
+        return (float)points / ((float)total * 3.0f);
     }
 
     float OsuCursorX() { return s_osuCursorX.load(std::memory_order_relaxed); }
@@ -4530,12 +4881,13 @@ namespace Chart4K
         s_osuMissN.store(0, std::memory_order_relaxed);
         s_osuLastDx.store(0.f, std::memory_order_relaxed);
         s_osuLastDy.store(0.f, std::memory_order_relaxed);
+        s_osuPreviewStart.store(-1.0, std::memory_order_relaxed);
     }
     int  OsuPreemptMs() { return s_osuPreemptMs.load(std::memory_order_relaxed); }
     void OsuPreemptSet(int ms)
     {
-        if (ms < 300) ms = 300;
-        if (ms > 2500) ms = 2500;
+        if (ms < 450) ms = 450;
+        if (ms > 1800) ms = 1800;
         s_osuPreemptMs.store(ms, std::memory_order_relaxed);
     }
     int  OsuOd() { return s_osuOd.load(std::memory_order_relaxed); }
@@ -4549,6 +4901,7 @@ namespace Chart4K
     {
         return (mi >= 0 && mi < kModeN) ? s_osuAutoHit[mi].load(std::memory_order_relaxed) : false;
     }
+    bool OsuMacroEnabled() { return s_macroPlay[kModeOsu].load(std::memory_order_relaxed); }
     void OsuAutoHitSet(int mi, bool on)
     {
         if (mi >= 0 && mi < kModeN) s_osuAutoHit[mi].store(on, std::memory_order_relaxed);
@@ -4704,11 +5057,12 @@ namespace Chart4K
         }
         const double jitK = (double)jit / 100.0;                            // 新增：总幅度乘数
         const double humK = 0.30 + 0.70 * (double)hum / 100.0;
-        const double sigma = (17.0 - 0.14 * (double)(acc - 90)) * humK * jitK;
+        const double windowScale = std::min(1.0, winMs / 90.0);
+        const double sigma = (17.0 - 0.14 * (double)(acc - 90)) * humK * jitK * windowScale;
         const double u1 = std::max(1e-9, urand()), u2 = urand();
         const double g = std::sqrt(-2.0 * std::log(u1)) * std::cos(6.283185307179586 * u2);
-        s_macroDrift = s_macroDrift * 0.990 + g * 0.22 * jitK * humK;      // 慢漂移（随幅度缩放）
-        double off = g * sigma + s_macroDrift;
+        s_macroDrift = s_macroDrift * 0.990 + g * 0.22 * jitK * humK;
+        double off = g * sigma + s_macroDrift * windowScale;
         if (urand() < (double)(100 - acc) * 0.012)                         // 偶发手滑（GOOD 级偏差）
             off += (urand() * 2.0 - 1.0) * winMs * 0.42;
         if (off > winMs * 0.92)  off = winMs * 0.92;
@@ -4767,6 +5121,79 @@ namespace Chart4K
         (void)nowT;
     }
 
+    // ---------------- 真实键盘宏 ----------------
+    //   只发送 Windows SendInput，不调用游戏 Hit，也不写游戏内存。音符仍来自当前
+    //   转谱结果，因此“10K + 冰火手法”会得到拆手序、轮指和伪多押的真实按键。
+    static void SendKeyboardVk(int vk, bool down)
+    {
+        if (vk <= 0) return;
+        INPUT in{};
+        in.type = INPUT_KEYBOARD;
+        in.ki.wVk = (WORD)vk;
+        in.ki.dwFlags = down ? 0 : KEYEVENTF_KEYUP;
+        SendInput(1, &in, sizeof(in));
+    }
+
+    static void RealKeyboardReset()
+    {
+        for (int i = 0; i < 10; i++)
+            SendKeyboardVk(s_realKbVk[i].load(std::memory_order_relaxed), false);
+    }
+
+    static void RealKeyboardTick(double clock, bool inPlay)
+    {
+        static int s_gen = -1;
+        static size_t s_idx = 0;
+        static double s_lastClock = -1e9;
+        static double s_releaseAt[10] = {};
+        const int gen = s_chartGen.load(std::memory_order_relaxed);
+        if (!s_realKbOn.load(std::memory_order_relaxed) || !inPlay)
+        {
+            if (s_gen >= 0) RealKeyboardReset();
+            s_gen = -1;
+            s_idx = 0;
+            return;
+        }
+        if (gen != s_gen || clock + 0.30 < s_lastClock)
+        {
+            if (s_gen >= 0) RealKeyboardReset();
+            s_gen = gen;
+            s_idx = 0;
+        }
+        s_lastClock = clock;
+        for (int i = 0; i < 10; i++)
+        {
+            if (s_releaseAt[i] > 0.0 && clock >= s_releaseAt[i])
+            {
+                const int vk = s_realKbVk[i].load(std::memory_order_relaxed);
+                SendKeyboardVk(vk, false);
+                s_releaseAt[i] = 0.0;
+            }
+        }
+
+        const double jitterK = (double)s_realKbJitter.load(std::memory_order_relaxed) / 100.0;
+        std::lock_guard<std::mutex> lk(s_notesMutex);
+        while (s_idx < s_notes.size())
+        {
+            const Note& n = s_notes[s_idx];
+            if (n.time > clock + 0.025)
+                break;
+            if (n.time < clock - 0.30)
+            {
+                s_idx++;
+                continue;
+            }
+            double target = n.time + AutoHumanOffsetMs(JudgeWinMs(), true) * jitterK / 1000.0;
+            if (target > clock + 0.012)
+                break;
+            const int slot = std::clamp(n.lane, 0, 9);
+            const int vk = s_realKbVk[slot].load(std::memory_order_relaxed);
+            SendKeyboardVk(vk, true);
+            s_releaseAt[slot] = std::max(clock + 0.018, target + (double)n.hold + 0.026);
+            s_idx++;
+        }
+    }
+
     // 渲染线程手持的判定状态（谱面重建时重置）
     static void ResetJudgeRuntime(int gen)
     {
@@ -4791,7 +5218,6 @@ namespace Chart4K
     {
         dl->AddText(ImGui::GetFont(), ImGui::GetFontSize(),
                     ImVec2(pos.x + 1.f, pos.y + 1.f), IM_COL32(0, 0, 0, 170), text);
-        { static const char* td = getenv("ADOFAI_PERFECT_TEXTDBG"); if (td && td[0] == '1') { static int tn = 0; if (tn < 120 && text && text[0]) { tn++; Log::Printf("[textdbg] ra=%p pos=%.0f,%.0f txt=%s", _ReturnAddress(), pos.x, pos.y, text); } } }
         dl->AddText(ImGui::GetFont(), ImGui::GetFontSize(), pos, col, text);
     }
 
@@ -6794,6 +7220,7 @@ namespace Chart4K
             snprintf(k, sizeof(k), "mode%d.cplate", i); I18N::Prefs::SetInt(k, s_catchPlateW[i].load(std::memory_order_relaxed));
             snprintf(k, sizeof(k), "mode%d.oauto",  i); I18N::Prefs::SetInt(k, s_osuAutoHit[i].load(std::memory_order_relaxed) ? 1 : 0);
             snprintf(k, sizeof(k), "mode%d.cauto",  i); I18N::Prefs::SetInt(k, s_catchAutoPlate[i].load(std::memory_order_relaxed) ? 1 : 0);
+            snprintf(k, sizeof(k), "mode%d.lefthand", i); I18N::Prefs::SetInt(k, s_leftHanded[i].load(std::memory_order_relaxed) ? 1 : 0);
         }
         I18N::Prefs::SetInt("macro_acc",   s_macroAcc.load(std::memory_order_relaxed));
         I18N::Prefs::SetInt("macro_human", s_macroHuman.load(std::memory_order_relaxed));
@@ -6804,6 +7231,20 @@ namespace Chart4K
         I18N::Prefs::SetInt("osu_dim",    s_osuDim.load(std::memory_order_relaxed));
         I18N::Prefs::SetInt("osu_od", s_osuOd.load(std::memory_order_relaxed));
         I18N::Prefs::SetInt("osu_ar", s_osuPreemptMs.load(std::memory_order_relaxed));
+        I18N::Prefs::SetInt("osu_density", OsuDensity());
+        I18N::Prefs::SetInt("taiko.speed", s_speed[kModeTaiko].load());
+        I18N::Prefs::SetInt("taiko.offset", s_offsetMS[kModeTaiko].load());
+        I18N::Prefs::SetInt("taiko.dim", s_taikoDim.load());
+        I18N::Prefs::SetInt("taiko.scale", s_taikoScale.load());
+        for (int mode : { kModeDancingLine, kModeMuseDash })
+        {
+            char key[32];
+            snprintf(key, sizeof(key), "mode%d.speed", mode); I18N::Prefs::SetInt(key, s_speed[mode].load());
+            snprintf(key, sizeof(key), "mode%d.offset", mode); I18N::Prefs::SetInt(key, s_offsetMS[mode].load());
+            snprintf(key, sizeof(key), "mode%d.style", mode); I18N::Prefs::SetInt(key, s_style[mode].load());
+            snprintf(key, sizeof(key), "mode%d.dim", mode); I18N::Prefs::SetInt(key, NativeDimGet(mode));
+            snprintf(key, sizeof(key), "mode%d.scale", mode); I18N::Prefs::SetInt(key, NativeScaleGet(mode));
+        }
         I18N::Prefs::Save();
     }
     static void ModeCfgLoadOnce()
@@ -6811,6 +7252,19 @@ namespace Chart4K
         static bool done = false;
         if (done) return;
         done = true;
+        s_speed[kModeTaiko].store(std::clamp(I18N::Prefs::GetInt("taiko.speed", 4), 1, 12));
+        s_offsetMS[kModeTaiko].store(std::clamp(I18N::Prefs::GetInt("taiko.offset", 0), -300, 300));
+        s_taikoDim.store(std::clamp(I18N::Prefs::GetInt("taiko.dim", 25), 0, 100));
+        s_taikoScale.store(std::clamp(I18N::Prefs::GetInt("taiko.scale", 100), 70, 140));
+        for (int mode : { kModeDancingLine, kModeMuseDash })
+        {
+            char key[32];
+            snprintf(key, sizeof(key), "mode%d.speed", mode); s_speed[mode].store(std::clamp(I18N::Prefs::GetInt(key, mode == kModeDancingLine ? 4 : 5), 1, 12));
+            snprintf(key, sizeof(key), "mode%d.offset", mode); s_offsetMS[mode].store(std::clamp(I18N::Prefs::GetInt(key, 0), -300, 300));
+            snprintf(key, sizeof(key), "mode%d.style", mode); s_style[mode].store(std::clamp(I18N::Prefs::GetInt(key, 0), 0, 5));
+            snprintf(key, sizeof(key), "mode%d.dim", mode); s_nativeDim[mode - kModeDancingLine].store(std::clamp(I18N::Prefs::GetInt(key, 35), 0, 100));
+            snprintf(key, sizeof(key), "mode%d.scale", mode); s_nativeScale[mode - kModeDancingLine].store(std::clamp(I18N::Prefs::GetInt(key, 100), 70, 140));
+        }
         for (int i = 0; i < kModeN; i++)
         {
             char k[24];
@@ -6821,12 +7275,23 @@ namespace Chart4K
             snprintf(k, sizeof(k), "mode%d.cplate", i); s_catchPlateW[i].store(I18N::Prefs::GetInt(k, 160), std::memory_order_relaxed);
             snprintf(k, sizeof(k), "mode%d.oauto",  i); s_osuAutoHit[i].store(I18N::Prefs::GetInt(k, 0) != 0, std::memory_order_relaxed);
             snprintf(k, sizeof(k), "mode%d.cauto",  i); s_catchAutoPlate[i].store(I18N::Prefs::GetInt(k, 1) != 0, std::memory_order_relaxed);
+            snprintf(k, sizeof(k), "mode%d.lefthand", i); s_leftHanded[i].store(I18N::Prefs::GetInt(k, 0) != 0, std::memory_order_relaxed);
+        }
+        const bool legacyCatchMacro = s_macroPlay[kModeCatch].exchange(false, std::memory_order_relaxed);
+        if (legacyCatchMacro) s_catchAutoPlate[kModeCatch].store(true, std::memory_order_relaxed);
+        s_autoPlay[kModeCatch].store(false, std::memory_order_relaxed);
+        if (s_autoPlay[kModeOsu].exchange(false, std::memory_order_relaxed))
+            s_macroPlay[kModeOsu].store(true, std::memory_order_relaxed);
+        for (int mode : { kModeTaiko, kModeDancingLine, kModeMuseDash })
+        {
+            s_autoPlay[mode].store(false, std::memory_order_relaxed);
+            s_macroPlay[mode].store(false, std::memory_order_relaxed);
         }
         // 宏打歌依赖对应模式的键位/判定管线：存档里若只有宏没开模式，补开一次，
         // 否则覆盖层不铺、宏永远不跑（老配置 / 手改 cfg 的兜底）。
         for (int i = 0; i < kModeN; i++)
         {
-            if (s_macroPlay[i].load(std::memory_order_relaxed))
+            if (s_macroPlay[i].load(std::memory_order_relaxed) || (i == kModeCatch && legacyCatchMacro))
             {
                 for (int j = 0; j < kModeN; j++)
                     s_en[j].store(j == i, std::memory_order_relaxed);
@@ -6866,9 +7331,10 @@ namespace Chart4K
         if (ood > 10) ood = 10;
         s_osuOd.store(ood, std::memory_order_relaxed);
         int oar = I18N::Prefs::GetInt("osu_ar", 1200);
-        if (oar < 300) oar = 300;
+        if (oar < 450) oar = 450;
         if (oar > 1800) oar = 1800;
         s_osuPreemptMs.store(oar, std::memory_order_relaxed);
+        s_osuDensity.store(std::clamp(I18N::Prefs::GetInt("osu_density", 8), 4, 20), std::memory_order_relaxed);
     }
 
     // ---------------- 主绘制 ----------------
@@ -6898,6 +7364,9 @@ namespace Chart4K
         else if (!_stricmp(v, "catch")) mi = 5;
         else if (!_stricmp(v, "8k")) mi = kMode8K;
         else if (!_stricmp(v, "osu")) mi = kModeOsu;
+        else if (!_stricmp(v, "taiko")) mi = kModeTaiko;
+        else if (!_stricmp(v, "line")) mi = kModeDancingLine;
+        else if (!_stricmp(v, "muse")) mi = kModeMuseDash;
         if (mi >= 0)
         {
             for (int i = 0; i < kModeN; i++)
@@ -6916,12 +7385,14 @@ namespace Chart4K
                 }
             }
 
-            // 同批测试钩子：ADOFAI_PERFECT_PSEUDO2=1 打开伪双押优化（回归测试用）
+            // 测试钩子：PSEUDOMULTI=1（旧名 PSEUDO2 继续兼容）
             char p2[16] = { 0 };
-            if (GetEnvironmentVariableA("ADOFAI_PERFECT_PSEUDO2", p2, sizeof(p2)) > 0)
+            if (GetEnvironmentVariableA("ADOFAI_PERFECT_PSEUDOMULTI", p2, sizeof(p2)) <= 0)
+                GetEnvironmentVariableA("ADOFAI_PERFECT_PSEUDO2", p2, sizeof(p2));
+            if (p2[0])
             {
                 s_pseudo2[mi].store(atoi(p2) != 0 ? 1 : 0, std::memory_order_relaxed);
-                Log::Printf("[debug] pseudo2 set by env: %d (mode %d)", atoi(p2) != 0, mi);
+                Log::Printf("[debug] pseudo-multi set by env: %d (mode %d)", atoi(p2) != 0, mi);
             }
         }
     }
@@ -6945,7 +7416,7 @@ namespace Chart4K
         s_done = true;
         const int mi = ActiveModeIndex();
         const char* ap = getenv("ADOFAI_PERFECT_AUTOPLAY");
-        if (ap && ap[0] && mi >= 0)
+        if (ap && ap[0] && mi >= 0 && !IsNativeReadMode(mi))
         {
             if (!_stricmp(ap, "macro")) s_macroPlay[mi].store(true, std::memory_order_relaxed);
             else if (ap[0] == '1')      s_autoPlay[mi].store(true, std::memory_order_relaxed);
@@ -6983,6 +7454,15 @@ namespace Chart4K
         }
     }
 
+    static bool RecordingInLevel()
+    {
+        CheatState::Status status;
+        GameBridge::GetStatusSnapshot(&status);
+        return status.controllerAlive && status.state < 5 &&
+            ((status.state >= 2 && status.state <= 4) ||
+             (status.gameworld && s_songStarted.load(std::memory_order_relaxed)));
+    }
+
     static void RecEngineTick(bool inPlay)
     {
         RecCfgLoadOnce();
@@ -6998,30 +7478,36 @@ namespace Chart4K
             RecOnSet(0);                     // 走 RecCfgApply → Stop()
             return;
         }
-        RenderHook_SetRecordWanted(on && !paused);
-        if (on && !paused)
+        static bool failed = false;
+        static bool hadActive = false;
+        static double leftAt = -1.0;
+        static unsigned lastRequest = 0;
+        const unsigned request = s_recRequestSerial.load(std::memory_order_relaxed);
+        if (request != lastRequest)
         {
-            if (!autoRec || inPlay)          // 手动：任意界面；自动：仅关卡内
-            {
-                if (!GameRecorder::Active())
-                {
-                    if (GameRecorder::Start(s_recDir, s_recFps.load(std::memory_order_relaxed),
-                                            s_recMbps.load(std::memory_order_relaxed)))
-                        Log::Printf("[rec] start (inPlay=%d auto=%d dir='%s')",
-                                    (int)inPlay, (int)autoRec, s_recDir);
-                }
-            }
-            else if (GameRecorder::Active())  // 自动录制 + 离开关卡
-            {
-                GameRecorder::Stop();
-                Log::Printf("[rec] auto stop (left level)");
-            }
+            lastRequest = request;
+            failed = false;
+            hadActive = false;
         }
-        else if (GameRecorder::Active())
+        if (inPlay) leftAt = -1.0;
+        else if (leftAt < 0.0) leftAt = WallNow();
+        const bool levelActive = inPlay || (hadActive && WallNow() - leftAt < 0.5);
+        const bool wanted = on && !paused && (!autoRec || levelActive);
+        const bool active = GameRecorder::Active();
+        if (wanted && hadActive && !active && !GameRecorder::Busy()) failed = true;
+        if (!wanted)
         {
-            GameRecorder::Stop();
-            Log::Printf("[rec] stop (toggle off/paused)");
+            failed = false;
+            hadActive = false;
+            if (active) GameRecorder::Stop();
         }
+        else if (!active && !failed && !GameRecorder::Busy())
+        {
+            failed = !GameRecorder::Start(s_recDir, s_recFps.load(std::memory_order_relaxed),
+                                          s_recMbps.load(std::memory_order_relaxed));
+        }
+        hadActive = hadActive || GameRecorder::Active();
+        RenderHook_SetRecordWanted(wanted && GameRecorder::Active());
     }
 
     void DrawPlayfield()
@@ -7029,8 +7515,14 @@ namespace Chart4K
         ModeCfgLoadOnce();          // 恢复上次的模式辅助 / 宏 / 自动开关
         ApplyEnableEnvOnce();       // 测试钩子优先级更高（覆盖加载结果）
         TestEnvOnce();              // 一次性环境变量钩子（自动打歌 / 录制 / 冰火宏，仅测试用）
-        RecEngineTick(false);       // 录制引擎：不依赖谱面是否就绪（菜单里也能起录）
+        RecEngineTick(RecordingInLevel());
         const int  mi = ActiveModeIndex();
+        if (mi == kModeMuseDash)
+        {
+            DrawMuseDashOverlay(RenderClockOff(s_offsetMS[mi].load()));
+            return;
+        }
+        MuseInput::Reset();
         if (mi < 0)
         {
             RenderHook_SetCaptureWanted(false);
@@ -7050,6 +7542,7 @@ namespace Chart4K
         const bool padMode = (cols == 16);   // 16K：4x4 面板（PAD），渲染/几何另走一路
         const bool catchMode = (mi == 5);     // CATCH：无轨道下落雨（独立覆盖层）
         const bool osuMode   = (mi == 7);     // OSU：戳泡泡（独立覆盖层）
+        const bool nativeReadMode = IsNativeReadMode(mi);
         int vkBuf[kMaxLanes];
         for (int i = 0; i < kMaxLanes; i++)
             vkBuf[i] = 0;
@@ -7096,7 +7589,7 @@ namespace Chart4K
             // 限流但不放弃：前 6 次每 400ms 试一次（快速就绪），之后降为每 5s 一次 ——
             // 皮肤文件夹晚到（换歌 / 切模式 / 用户中途放入 KSkin）也能自动恢复显示；
             // 低频重试不会像旧版（每 30 帧无限重试）那样在渲染线程里反复全量扫描。
-            if (!s_skinLoaded && !catchMode)
+            if (!s_skinLoaded && !catchMode && !nativeReadMode)
             {
                 const DWORD tn = GetTickCount();
                 if (tn >= s_skinNextTryMs)
@@ -7188,7 +7681,8 @@ namespace Chart4K
         const bool clockMoving = (WallNow() - s_clockMovedWall.load(std::memory_order_relaxed)) < 0.35;
         const bool clockInRange = (clock > -0.25) && (clock < s_chartEndT.load(std::memory_order_relaxed));
         const bool clockFallback = s_anchored.load(std::memory_order_relaxed) && clockMoving && clockInRange;
-        const bool inPlay = chartReady && st.gameworld && !st.paused &&
+        const bool inPlay = chartReady && st.controllerAlive && (st.gameworld || fsmPlaying) &&
+                            st.state < 5 && !st.paused &&
                             (songStarted || fsmPlaying || clockFallback);
         static double s_poseUntil[kMaxLanes] = {};
         bool keyDown[kMaxLanes] = {};
@@ -7204,6 +7698,7 @@ namespace Chart4K
                 const KeyPressEv ev = s_keyEv[s_keyEvRead % kKeyEvN];
                 s_keyEvRead++;
                 if (catchMode || osuMode) continue;       // CATCH/OSU：键鼠由各自覆盖层处理，键盘事件不参与轨道判定
+                if (nativeReadMode) continue;
                 if (ev.wallT < wallNow - 1.0) continue;   // 暂停/切关期间积压的事件丢弃
                 if (ev.lane < 0 || ev.lane >= cols) continue;
                 // CATCH 无轨：任意键都是有效输入（事件 lane 恒为 0），不做键位比对
@@ -7234,7 +7729,13 @@ namespace Chart4K
             s_lastNowT = nowT;
             if (frameDt < 0.0 || frameDt > 0.5) frameDt = 0.016;
             const double lead = std::min(0.12, std::max(0.020, frameDt * 1.5));
-            if (!catchMode && !osuMode) AutoPlayTick(clock, nowT, lead);   // CATCH/OSU 自带判定，不走通用自动/宏管线
+            if (!catchMode && !osuMode && !nativeReadMode)
+            {
+                if (s_realKbOn.load(std::memory_order_relaxed))
+                    RealKeyboardTick(clock, true);
+                else
+                    AutoPlayTick(clock, nowT, lead);
+            }
             {
                 static DWORD s_lastAutoLog = 0;
                 const bool autoOn = s_autoPlay[mi].load(std::memory_order_relaxed) ||
@@ -7265,7 +7766,6 @@ namespace Chart4K
         }
         // 录制引擎：画面源 = 游戏原生后缓冲（不含本工具覆盖层）。
         //   本帧带真实 inPlay（自动模式据此"进关卡起录 / 离开关卡停录"）。
-        RecEngineTick(inPlay);
         {
             static const bool s_recDiag = [] {
                 char v[8] = { 0 };
@@ -7284,6 +7784,17 @@ namespace Chart4K
         if (s_resetKeys.exchange(false, std::memory_order_relaxed))
             for (int i = 0; i < kMaxLanes; i++)
                 s_keyPressCount[i].store(0, std::memory_order_relaxed);
+        static OsuClickState osuClickState;
+        const int osuKeys[4] = { VK_LBUTTON, VK_RBUTTON, ModeKeyGet(kModeOsu, 0), ModeKeyGet(kModeOsu, 1) };
+        bool osuPressed[4] = {};
+        for (int channel = 0; channel < 4; channel++)
+            osuPressed[channel] = (GetAsyncKeyState(osuKeys[channel]) & 0x8000) != 0;
+        const bool osuBlocked = !osuMode || !inPlay || s_keyEdit[kModeOsu] ||
+            (CheatState::MenuVisible.load(std::memory_order_relaxed) &&
+             (ImGui::GetIO().WantCaptureMouse || ImGui::GetIO().WantCaptureKeyboard));
+        const bool osuClickEdge = osuClickState.Update(osuKeys, osuPressed, osuBlocked);
+        const bool osuClickDown = !osuBlocked &&
+            (osuPressed[0] || osuPressed[1] || osuPressed[2] || osuPressed[3]);
         if (inPlay)
         {
             if (catchMode)
@@ -7299,17 +7810,7 @@ namespace Chart4K
                 float mx = -1.f, my = -1.f;
                 const bool curOk = RenderHook::GameCursorClientPos(&mx, &my) &&
                                    mx >= 0.f && mx <= gw && my >= 0.f && my <= gh;
-                // 鼠标"真在动" = 手动接管；松手 0.6s 后回到宏代打自动接盘。
-                static float  s_lastMx = -1e9f;
-                static double s_mouseActMs = -1e9;
-                const double nowTickMs = (double)GetTickCount64();
-                if (curOk && !hold)
-                {
-                    if (s_lastMx < -1e8f)                 s_lastMx = mx;                 // 首帧不算"动"
-                    else if (fabsf(mx - s_lastMx) > 2.f)  s_mouseActMs = nowTickMs;      // 动了 → 手动
-                    s_lastMx = mx;
-                }
-                const bool autoPlate = CatchAutoPlateGet() && (nowTickMs - s_mouseActMs > 600.0);
+                const bool autoPlate = CatchAutoPlateGet() && !hold;
                 if (autoPlate)
                 {
                     // 宏代打：接盘追"最近一枚还没接住的雨点"，指数趋近保证落线前到位。
@@ -7354,35 +7855,18 @@ namespace Chart4K
                 // OSU（戳泡泡）：光标 = 鼠标；点击 = 鼠标左/右键 或 Z / X（osu! 默认键）。
                 //   判定窗按 OD；一次点击只算一个泡泡（最近未命中的那个）。
                 //   光标同样直接读系统位置（理由同 CATCH：IO.MousePos 可能停更）。
-                const bool hold = CheatState::MenuVisible.load(std::memory_order_relaxed) &&
-                                  ImGui::GetIO().WantCaptureMouse;
                 float fx0, fy0, fw, fh;
                 OsuFieldRect(gw, gh, &fx0, &fy0, &fw, &fh);
-                float px = 256.f, py = 192.f;
+                float px = -10000.f, py = -10000.f;
                 float mx = -1.f, my = -1.f;
-                if (!hold && RenderHook::GameCursorClientPos(&mx, &my) && fw > 1.f && fh > 1.f)
+                if (!osuBlocked && RenderHook::GameCursorClientPos(&mx, &my) && fw > 1.f && fh > 1.f)
                 {
                     px = (mx - fx0) / fw * 512.f;
                     py = (my - fy0) / fh * 384.f;
                 }
-                // 输入全部读**物理键状态**：鼠标左/右键 + Z / X 各自独立取上升沿。
-                //   · 鼠标瞄准 + 键盘点拍可以同时用（和 PC 版 osu! 一样：一只手移动、
-                //     另一只手交替按 Z / X 连打，按住左键也不影响键盘的按下沿）；
-                //   · 不经过 ImGui IO —— 任何覆盖层（如全屏的按键反馈层）抢了鼠标消息
-                //     也照样能点出来（"开着按键反馈 OSU 点不动"的根源之一）。
-                static bool s_pM0 = false, s_pM1 = false, s_pZ = false, s_pX = false;
-                const bool m0 = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
-                const bool m1 = (GetAsyncKeyState(VK_RBUTTON) & 0x8000) != 0;
-                const bool kz = (GetAsyncKeyState(0x5A) & 0x8000) != 0;   // Z
-                const bool kx = (GetAsyncKeyState(0x58) & 0x8000) != 0;   // X
-                const bool down = m0 || m1 || kz || kx;
-                bool edge = (m0 && !s_pM0) || (m1 && !s_pM1) ||
-                            (kz && !s_pZ) || (kx && !s_pX);
-                s_pM0 = m0; s_pM1 = m1; s_pZ = kz; s_pX = kx;
-                if (hold) { px = 256.f; py = 192.f; edge = false; }
-                OsuTick(clock, px, py, edge, down);
+                OsuTick(clock, px, py, osuClickEdge, osuClickDown);
             }
-            else
+            else if (!nativeReadMode)
             {
                 JudgeMissScan(clock);
                 JudgeHoldScan(clock, keyDown);
@@ -7390,10 +7874,13 @@ namespace Chart4K
         }
 
         // CATCH：公共判定 / 自动 / 宏已经跑完，交给独立覆盖层渲染（雨 + 接盘 + HUD）
-        if (catchMode || osuMode)
+        if (catchMode || osuMode || nativeReadMode)
         {
-            if (catchMode) DrawCatchOverlay();
-            else           DrawOsuOverlay();
+            if (catchMode) DrawCatchOverlay(clock);
+            else if (osuMode) DrawOsuOverlay();
+            else if (mi == kModeDancingLine) DrawDancingLineOverlay(RenderClockOff(s_offsetMS[mi].load()));
+            else if (mi == kModeMuseDash) DrawMuseDashOverlay(RenderClockOff(s_offsetMS[mi].load()));
+            else DrawTaikoOverlay(RenderClockOff(s_offsetMS[mi].load()));
             return;
         }
 
@@ -9101,6 +9588,7 @@ namespace Chart4K
     }
     bool SkinBuiltinModeForMode(int mi)
     {
+        if (IsNativeReadMode(mi)) return true;
         if (mi == kModePad || mi == kModeOsu) return true;   // 16K（PAD）/ OSU：只有内置皮肤
         SkinModeOverrideLoadOnce();
         if (mi >= 0 && mi < kModeN && s_skinModeOvSet[mi]) return s_skinBuiltinModeOv[mi];
@@ -9109,6 +9597,7 @@ namespace Chart4K
     bool SkinSetActiveFullForMode(int mi, const char* dir)
     {
         if (mi < 0 || mi >= kModeN) return false;
+        if (IsNativeReadMode(mi)) return false;
         if (mi == kModePad || mi == kModeOsu)     // 16K（PAD）/ OSU：拒绝外部皮肤（需求）
         {
             Log::Printf("[skin] mode%d (built-in only) rejects external skin '%s'", mi, dir ? dir : "");
@@ -9228,6 +9717,7 @@ namespace Chart4K
         case 14: return s_catchPlateW[mi].load(std::memory_order_relaxed);
         case 15: return s_osuAutoHit[mi].load(std::memory_order_relaxed) ? 1 : 0;
         case 16: return s_catchAutoPlate[mi].load(std::memory_order_relaxed) ? 1 : 0;
+        case 17: return s_leftHanded[mi].load(std::memory_order_relaxed) ? 1 : 0;
         case 35: return s_catchJitter.load(std::memory_order_relaxed);
         case 36: return s_osuJitter.load(std::memory_order_relaxed);
         case 37: return s_osuDim.load(std::memory_order_relaxed);
@@ -9237,10 +9727,22 @@ namespace Chart4K
     void ModeSettingSet(int mi, int which, int v)
     {
         if (mi < 0 || mi >= kModeN) return;
+        if (IsNativeReadMode(mi))
+        {
+            if (which == 1) v = std::clamp(v, 1, 12);
+            if (which == 2) v = std::clamp(v, -300, 300);
+            if (which == 3) v = std::clamp(v, 0, 5);
+            if (which == 3 && mi == kModeTaiko) return;
+            if (which != 0 && which != 1 && which != 2 && which != 3) return;
+        }
         switch (which)
         {
         case 0:
-            if (v) { for (int i = 0; i < kModeN; i++) s_en[i].store(i == mi, std::memory_order_relaxed); }
+            if (v)
+            {
+                FireMacroSet(0);
+                for (int i = 0; i < kModeN; i++) s_en[i].store(i == mi, std::memory_order_relaxed);
+            }
             else     s_en[mi].store(false, std::memory_order_relaxed);
             break;
         case 1: s_speed[mi].store(v, std::memory_order_relaxed); break;
@@ -9263,11 +9765,13 @@ namespace Chart4K
             break;
         case 15: s_osuAutoHit[mi].store(v != 0, std::memory_order_relaxed); break;
         case 16: s_catchAutoPlate[mi].store(v != 0, std::memory_order_relaxed); break;
+        case 17: s_leftHanded[mi].store(v != 0, std::memory_order_relaxed); break;
         case 35: CatchJitterSet(v); break;
         case 36: OsuJitterSet(v);   break;
         case 37: OsuDimSet(v);      break;
         default: break;
         }
+        if (IsNativeReadMode(mi)) ModeCfgSave();
     }
 
     // ---------------- 全局设置（配置档案整包保存：读谱 / 录制 / 小窗 / 特效 / 宏） ----------------
@@ -9279,7 +9783,9 @@ namespace Chart4K
         "read.windows", "read.adapt",
         "rec.on", "rec.auto", "rec.fps", "rec.mbps", "rec.paused",
         "mini.on", "mini.x", "mini.y", "mini.w", "mini.h",
-        "hfx", "jpop", "board", "macro.acc", "macro.human", "macro.fire", "macro.jitter"
+        "hfx", "jpop", "board", "macro.acc", "macro.human", "macro.fire", "macro.jitter",
+        "taiko.od", "taiko.dim", "taiko.scale", "line.dim", "line.scale", "muse.dim", "muse.scale",
+        "editor.maskedges"
     };
     int GlobalSettingCount() { return (int)(sizeof(kGlobalKeys) / sizeof(kGlobalKeys[0])); }
     const char* GlobalSettingKey(int id)
@@ -9310,6 +9816,14 @@ namespace Chart4K
         case 32: return MacroHumanGet();
         case 33: return FireMacroEnabled() ? 1 : 0;
         case 34: return MacroJitterGet();
+        case 35: return 0;
+        case 36: return TaikoDimGet();
+        case 37: return TaikoScaleGet();
+        case 38: return NativeDimGet(kModeDancingLine);
+        case 39: return NativeScaleGet(kModeDancingLine);
+        case 40: return NativeDimGet(kModeMuseDash);
+        case 41: return NativeScaleGet(kModeMuseDash);
+        case 42: return EditorDisplay::Enabled() ? 1 : 0;
         default: return 0;
         }
     }
@@ -9337,6 +9851,14 @@ namespace Chart4K
         case 32: MacroHumanSet(v); break;
         case 33: FireMacroSet(v); break;
         case 34: MacroJitterSet(v); break;
+        case 35: break;
+        case 36: TaikoDimSet(v); break;
+        case 37: TaikoScaleSet(v); break;
+        case 38: NativeDimSet(kModeDancingLine, v); break;
+        case 39: NativeScaleSet(kModeDancingLine, v); break;
+        case 40: NativeDimSet(kModeMuseDash, v); break;
+        case 41: NativeScaleSet(kModeMuseDash, v); break;
+        case 42: EditorDisplay::SetEnabled(v != 0); break;
         default: break;
         }
     }
@@ -9357,6 +9879,21 @@ namespace Chart4K
         s_recMbps.store((mbps >= 2 && mbps <= 200) ? mbps : 20);
         s_recAuto.store(I18N::Prefs::GetInt("rec_auto", 1) != 0);
         s_macroFire.store(I18N::Prefs::GetInt("macro_fire", 0) != 0);
+        s_realKbOn.store(I18N::Prefs::GetInt("real_kb.on", 0) != 0);
+        s_realKbJitter.store(std::clamp(I18N::Prefs::GetInt("real_kb.jitter", 100), 0, 100));
+        for (int i = 0; i < 10; i++)
+        {
+            char key[32];
+            snprintf(key, sizeof(key), "real_kb.key%d", i);
+            const int def = i < 9 ? ('A' + i) : 0xBA;
+            s_realKbVk[i].store(I18N::Prefs::GetInt(key, def), std::memory_order_relaxed);
+        }
+        if (s_realKbOn.load(std::memory_order_relaxed))
+        {
+            s_macroFire.store(false, std::memory_order_relaxed);
+            for (int i = 0; i < kModeN; i++)
+                s_macroPlay[i].store(false, std::memory_order_relaxed);
+        }
     }
     static void RecCfgSave()
     {
@@ -9365,6 +9902,14 @@ namespace Chart4K
         I18N::Prefs::SetInt("rec_mbps", s_recMbps.load(std::memory_order_relaxed));
         I18N::Prefs::SetInt("rec_auto", s_recAuto.load(std::memory_order_relaxed) ? 1 : 0);
         I18N::Prefs::SetInt("macro_fire", s_macroFire.load(std::memory_order_relaxed) ? 1 : 0);
+        I18N::Prefs::SetInt("real_kb.on", s_realKbOn.load(std::memory_order_relaxed) ? 1 : 0);
+        I18N::Prefs::SetInt("real_kb.jitter", s_realKbJitter.load(std::memory_order_relaxed));
+        for (int i = 0; i < 10; i++)
+        {
+            char key[32];
+            snprintf(key, sizeof(key), "real_kb.key%d", i);
+            I18N::Prefs::SetInt(key, s_realKbVk[i].load(std::memory_order_relaxed));
+        }
         I18N::Prefs::Save();
     }
     int  MacroAccGet()   { return s_macroAcc.load(std::memory_order_relaxed); }
@@ -9404,7 +9949,7 @@ namespace Chart4K
     int  RecMbpsGet()    { RecCfgLoadOnce(); return s_recMbps.load(std::memory_order_relaxed); }
     void RecMbpsSet(int v) { RecCfgLoadOnce(); s_recMbps.store(std::max(2, std::min(200, v)), std::memory_order_relaxed); RecCfgSave(); }
     int  RecAutoGet()    { RecCfgLoadOnce(); return s_recAuto.load(std::memory_order_relaxed) ? 1 : 0; }
-    void RecAutoSet(int v) { RecCfgLoadOnce(); s_recAuto.store(v != 0, std::memory_order_relaxed); RecCfgSave(); }
+    void RecAutoSet(int v) { RecCfgLoadOnce(); s_recAuto.store(v != 0, std::memory_order_relaxed); RecCfgSave(); RecCfgApply(); }
     const char* RecDirGet() { RecCfgLoadOnce(); return s_recDir; }
     void RecDirSet(const char* dir)
     {
@@ -9415,16 +9960,11 @@ namespace Chart4K
     void RecCfgApply()
     {
         RecCfgLoadOnce();
+        s_recRequestSerial.fetch_add(1, std::memory_order_relaxed);
         const bool on = s_recOn.load(std::memory_order_relaxed);
         if (!on)
             s_recPaused.store(false, std::memory_order_relaxed);
-        const bool paused = s_recPaused.load(std::memory_order_relaxed);
-        RenderHook_SetRecordWanted(on && !paused);
-        if (!on && GameRecorder::Active())
-            GameRecorder::Stop();
-        if (on && !paused && !s_recAuto.load(std::memory_order_relaxed) && !GameRecorder::Active())
-            GameRecorder::Start(s_recDir, s_recFps.load(std::memory_order_relaxed),
-                                s_recMbps.load(std::memory_order_relaxed));
+        RecEngineTick(RecordingInLevel());
     }
     int  RecOnGet() { return s_recOn.load(std::memory_order_relaxed) ? 1 : 0; }
     void RecOnSet(int v) { s_recOn.store(v != 0, std::memory_order_relaxed); RecCfgApply(); }
@@ -9434,30 +9974,19 @@ namespace Chart4K
         RecCfgLoadOnce();
         const bool p = (v != 0);
         s_recPaused.store(p, std::memory_order_relaxed);
-        if (p)
-        {
-            // 暂停 = 结束当前分段（写完 MP4 moov 尾部）；恢复时写新文件
-            if (GameRecorder::Active())
-            {
-                GameRecorder::Stop();
-                Log::Printf("[rec] paused - segment finalized");
-            }
-            RenderHook_SetRecordWanted(false);
-        }
-        else
-        {
-            RecCfgApply();
-            if (s_recOn.load(std::memory_order_relaxed) && !GameRecorder::Active())
-            {
-                GameRecorder::Start(s_recDir, s_recFps.load(std::memory_order_relaxed),
-                                    s_recMbps.load(std::memory_order_relaxed));
-                Log::Printf("[rec] resumed - new segment");
-            }
-        }
+        RecCfgApply();
     }
 
     // ---------------- 冰与火宏（原生关卡）访问器 ----------------
     bool FireMacroEnabled() { return s_macroFire.load(std::memory_order_relaxed); }
+    bool MacroModeEnabled()
+    {
+        if (FireMacroEnabled()) return true;
+        const int mode = ActiveModeIndex();
+        if (mode < 0 || IsNativeReadMode(mode)) return false;
+        if (mode == kModeCatch) return s_catchAutoPlate[mode].load(std::memory_order_relaxed);
+        return s_macroPlay[mode].load(std::memory_order_relaxed);
+    }
     // CATCH 玩法启用中（GameBridge 据此关掉游戏内置 Auto，背景原关交给 CATCH 专用
     // 打歌引擎演奏；不再强开不死，失误照原生判定）。
     bool CatchAssistEnabled()
@@ -9466,7 +9995,87 @@ namespace Chart4K
         const int mi = ActiveModeIndex();
         return mi == kModeCatch || mi == kModeOsu;
     }
-    bool AnyAssistEnabled() { return ActiveModeIndex() >= 0; }
+    bool TrackAutoPlayEnabled()
+    {
+        const int mode = ActiveModeIndex();
+        if (mode < 0 || mode == kModeCatch || mode == kModeOsu || IsNativeReadMode(mode))
+            return false;
+        return s_autoPlay[mode].load(std::memory_order_relaxed) ||
+               s_macroPlay[mode].load(std::memory_order_relaxed);
+    }
+    bool RealKeyboardEnabled() { RecCfgLoadOnce(); return s_realKbOn.load(std::memory_order_relaxed); }
+    int RealKeyboardJitterGet() { RecCfgLoadOnce(); return s_realKbJitter.load(std::memory_order_relaxed); }
+    void RealKeyboardJitterSet(int v)
+    {
+        RecCfgLoadOnce();
+        s_realKbJitter.store(std::clamp(v, 0, 100), std::memory_order_relaxed);
+        RecCfgSave();
+    }
+    int RealKeyboardKeyGet(int slot)
+    {
+        RecCfgLoadOnce();
+        return (slot >= 0 && slot < 10) ? s_realKbVk[slot].load(std::memory_order_relaxed) : 0;
+    }
+    void RealKeyboardKeySet(int slot, int vk)
+    {
+        RecCfgLoadOnce();
+        if (slot < 0 || slot >= 10 || vk <= 0) return;
+        SendKeyboardVk(s_realKbVk[slot].load(std::memory_order_relaxed), false);
+        s_realKbVk[slot].store(vk, std::memory_order_relaxed);
+        const int mode = ActiveModeIndex();
+        if (s_realKbOn.load(std::memory_order_relaxed) && mode >= 0 &&
+            mode != kModeCatch && mode != kModeOsu && !IsNativeReadMode(mode) &&
+            slot < kLanesOf[mode])
+        {
+            s_vk[mode][slot].store(vk, std::memory_order_relaxed);
+            s_draft[mode][slot] = vk;
+            s_keyInit[mode] = true;
+        }
+        RecCfgSave();
+    }
+    void RealKeyboardSet(int v)
+    {
+        RecCfgLoadOnce();
+        const bool on = v != 0;
+        if (on)
+        {
+            FireMacroSet(0);
+            for (int i = 0; i < kModeN; i++)
+            {
+                s_macroPlay[i].store(false, std::memory_order_relaxed);
+                s_autoPlay[i].store(false, std::memory_order_relaxed);
+            }
+            AutoPlayStop();
+            const int mode = ActiveModeIndex();
+            if (mode >= 0 && mode != kModeCatch && mode != kModeOsu &&
+                !IsNativeReadMode(mode))
+            {
+                const int lanes = std::min(10, kLanesOf[mode]);
+                for (int i = 0; i < lanes; i++)
+                {
+                    const int vk = s_realKbVk[i].load(std::memory_order_relaxed);
+                    s_vk[mode][i].store(vk, std::memory_order_relaxed);
+                    s_draft[mode][i] = vk;
+                }
+                s_keyInit[mode] = true;
+            }
+        }
+        else
+        {
+            RealKeyboardReset();
+        }
+        s_realKbOn.store(on, std::memory_order_relaxed);
+        RecCfgSave();
+        ModeCfgSave();
+        Log::Printf("[real-kb] %s", on ? "ON (SendInput)" : "OFF");
+    }
+    void RealKeyboardPrepare10K()
+    {
+        ModeSettingSet(3, 0, 1);       // 3 = 10K
+        ModeSettingSet(3, 3, kStyleAdo);
+        RealKeyboardSet(1);
+        InvalidateChart(nullptr, false);
+    }
     void FireMacroSet(int v)
     {
         RecCfgLoadOnce();
@@ -9474,14 +10083,18 @@ namespace Chart4K
         s_macroFire.store(on, std::memory_order_relaxed);
         if (on)
         {
+            s_realKbOn.store(false, std::memory_order_relaxed);
+            RealKeyboardReset();
             // 参与模式互斥：冰与火宏开启时关闭 4K/5K/6K/10K 的宏打歌与自动打歌
             bool wasOther = false;
             for (int i = 0; i < kModeN; i++)
             {
+                s_en[i].store(false, std::memory_order_relaxed);
                 if (s_macroPlay[i].exchange(false, std::memory_order_relaxed)) wasOther = true;
                 if (s_autoPlay[i].exchange(false, std::memory_order_relaxed))  wasOther = true;
             }
             if (wasOther) AutoPlayStop();
+            ModeCfgSave();
         }
         RecCfgSave();
         Log::Printf("[fire] macro mode %s", on ? "ON" : "OFF");
@@ -9536,6 +10149,11 @@ namespace Chart4K
     // ---------------- 主窗口设置页（4K / 5K / 6K / 10K 共用一套布局） ----------------
     void DrawModePage(int mi)
     {
+        if (mi == kModeDancingLine || mi == kModeMuseDash)
+        {
+            DrawNativeSettingsPage(mi);
+            return;
+        }
         const int cols = kLanesOf[mi];
         char id[64];
 
@@ -9546,15 +10164,13 @@ namespace Chart4K
             char title[48];
             if (mi == 4) snprintf(title, sizeof(title), "16K PAD 模式");
             else if (mi == 5) snprintf(title, sizeof(title), "CATCH 无轨雨");
+            else if (mi == kModeOsu) snprintf(title, sizeof(title), "OSU 圆圈模式");
             else         snprintf(title, sizeof(title), "%dK 下坠谱面", cols);
             bool en = s_en[mi].load(std::memory_order_relaxed);
             snprintf(id, sizeof(id), "##m%d_en", mi);
             if (TitleToggleRow(id, 19.f, title, &en))
             {
-                for (int i = 0; i < kModeN; i++)
-                    s_en[i].store((i == mi) ? en : false, std::memory_order_relaxed);
-                if (!en) s_macroPlay[mi].store(false, std::memory_order_relaxed);  // 关掉辅助也停宏
-                ModeCfgSave();
+                ApiSetModeEnabled(mi, en);
                 if (en)
                     Log::Printf("[UI] %dK assist enabled", cols);
             }
@@ -9571,7 +10187,8 @@ namespace Chart4K
         {
             const float colW = LabelCol({ I18N::Tr(I18N::LBL_SPEED), I18N::Tr(I18N::LBL_OFFSET),
                                           I18N::Tr(I18N::LBL_JUDGEW), I18N::Tr(I18N::LBL_STYLE),
-                                          I18N::Tr(I18N::LBL_BOARD), I18N::Tr(I18N::LBL_KEYS) });
+                                          I18N::Tr(I18N::LBL_BOARD), I18N::Tr(I18N::LBL_KEYS),
+                                          I18N::Tr(I18N::LBL_CATCH_PLATEW), I18N::Tr(I18N::LBL_CATCH_JITTER) });
             g_lblColX = colW;
             ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(8.f, 6.f));
 
@@ -9593,10 +10210,10 @@ namespace Chart4K
                     ModeCfgSave();
                 }
 
-                // 打歌精准度：把 CATCH 的判定偏差按多少比例带到背景原关的成绩上
-                //   （100% = 原样带过去：CATCH 判 GOOD，背景也吃到对应差判；0% = 背景永远满判）。
                 int pa = s_catchPlayAcc.load(std::memory_order_relaxed);
-                ImGui::TextUnformatted(I18N::Tr(I18N::LBL_CATCH_PLAYACC));
+                static const int precisionLabel = I18N::Register("本体判定偏差", "本體判定偏差",
+                    "Native hit deviation", "本体判定の偏差", "Отклонение оценки игры");
+                ImGui::TextUnformatted(I18N::Tr(precisionLabel));
                 ImGui::SameLine();
                 ImGui::SetCursorPosX(colW);
                 ImGui::SetNextItemWidth(-14.f);
@@ -9620,9 +10237,6 @@ namespace Chart4K
                     ModeCfgSave();
                 }
 
-                // 宏代打（自动接盘）：鼠标不动时接盘自动追最近的雨点 —— PERFECT 的接点
-                // 因此落在雨点上（雨点围绕中心分布），不会被静止的鼠标钉在屏右侧。
-                // 动鼠标立即手动接管，松手 0.6s 后自动恢复（手动一样能打出 GOOD / MISS）。
                 bool cap = s_catchAutoPlate[mi].load(std::memory_order_relaxed);
                 snprintf(id, sizeof(id), "##m%dcautoplate", mi);
                 if (MiniToggle(id, &cap))
@@ -9633,6 +10247,12 @@ namespace Chart4K
                 }
                 ImGui::SameLine();
                 ImGui::TextUnformatted(I18N::Tr(I18N::LBL_CATCH_AUTOPLATE));
+                static const int plateHint = I18N::Register("开启自动追雨；关闭用鼠标接盘。偏移用于手动校正音画同步。",
+                    "開啟自動追雨；關閉用滑鼠接盤。偏移用於手動校正音畫同步。",
+                    "On: auto catcher. Off: mouse control. Offset adjusts audio alignment.",
+                    "オン: 自動追従。オフ: マウス操作。オフセットで音と映像を調整。",
+                    "Вкл: автоматический ловец. Выкл: мышь. Смещение настраивает синхронизацию.");
+                ImGui::TextWrapped("%s", I18N::Tr(plateHint));
                 ImGui::Spacing();
             }
 
@@ -9641,6 +10261,23 @@ namespace Chart4K
             //   由工具代点（不抢拍），无需手动点击；背景原关仍由 OSU 打歌引擎演奏。
             if (mi == kModeOsu)
             {
+                static const int osuMacroLabel = I18N::Register("宏自动代打（自动瞄准 + 点击）", "宏自動代打（自動瞄準 + 點擊）",
+                    "Macro autoplay (aim and hit)", "自動プレイ（照準とクリック）", "Автоигра (наведение и нажатие)");
+                bool macro = OsuMacroEnabled();
+                if (MiniToggle("##osu_macro", &macro))
+                {
+                    if (macro)
+                    {
+                        FireMacroSet(0);
+                        for (int mode = 0; mode < kModeN; mode++)
+                            s_en[mode].store(mode == kModeOsu, std::memory_order_relaxed);
+                    }
+                    s_macroPlay[kModeOsu].store(macro, std::memory_order_relaxed);
+                    ModeCfgSave();
+                }
+                ImGui::SameLine();
+                ImGui::TextUnformatted(I18N::Tr(osuMacroLabel));
+                ImGui::BeginDisabled(macro);
                 bool au = s_osuAutoHit[mi].load(std::memory_order_relaxed);
                 snprintf(id, sizeof(id), "##m%dosuau", mi);
                 if (MiniToggle(id, &au))
@@ -9651,6 +10288,7 @@ namespace Chart4K
                 }
                 ImGui::SameLine();
                 ImGui::TextUnformatted(I18N::Tr(I18N::LBL_OSU_AUTOHIT));
+                ImGui::EndDisabled();
 
                 // 抖动幅度（0..100%）：本模式自己的，只作用在 50 / MISS 档。
                 int oj = OsuJitterGet();
@@ -9683,9 +10321,22 @@ namespace Chart4K
                 ImGui::SetCursorPosX(colW);
                 ImGui::SetNextItemWidth(-14.f);
                 snprintf(id, sizeof(id), "##m%dosuar", mi);
-                if (ImGui::SliderInt(id, &arMs, 300, 1800, "%d ms"))
+                if (ImGui::SliderInt(id, &arMs, 450, 1800, "%d ms"))
                 {
                     OsuPreemptSet(arMs);
+                    ModeCfgSave();
+                }
+
+                static const int densityLabel = I18N::Register("转谱最大密度", "轉譜最大密度",
+                    "Maximum note density", "最大ノーツ密度", "Максимальная плотность нот");
+                int density = OsuDensity();
+                ImGui::TextUnformatted(I18N::Tr(densityLabel));
+                ImGui::SameLine();
+                ImGui::SetCursorPosX(colW);
+                ImGui::SetNextItemWidth(-14.f);
+                if (ImGui::SliderInt("##osu_density", &density, 4, 20, "%d NPS"))
+                {
+                    OsuDensitySet(density);
                     ModeCfgSave();
                 }
 
@@ -9705,65 +10356,73 @@ namespace Chart4K
                 ImGui::Spacing();
             }
 
-            int spd = s_speed[mi].load(std::memory_order_relaxed);
-            ImGui::TextUnformatted(I18N::Tr(I18N::LBL_SPEED));
-            ImGui::SameLine();
-            ImGui::SetCursorPosX(colW);
-            ImGui::SetNextItemWidth(-14.f);
-            snprintf(id, sizeof(id), "##m%dspeed", mi);
-            if (ImGui::SliderInt(id, &spd, 1, 12))
-                s_speed[mi].store(spd);
+            if (mi != kModeOsu)
+            {
+                int spd = s_speed[mi].load(std::memory_order_relaxed);
+                ImGui::TextUnformatted(I18N::Tr(I18N::LBL_SPEED));
+                ImGui::SameLine();
+                ImGui::SetCursorPosX(colW);
+                ImGui::SetNextItemWidth(-14.f);
+                snprintf(id, sizeof(id), "##m%dspeed", mi);
+                if (ImGui::SliderInt(id, &spd, 1, 12))
+                    s_speed[mi].store(spd);
+            }
 
             // 延迟 + 一键校准（用最近 32 次命中的平均偏差把判定中心拉回 0）
             int off = s_offsetMS[mi].load(std::memory_order_relaxed);
             ImGui::TextUnformatted(I18N::Tr(I18N::LBL_OFFSET));
             ImGui::SameLine();
             ImGui::SetCursorPosX(colW);
-            const float calW = 76.f;
-            ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - calW - 8.f);
+            const float calW = mi == kModeCatch ? 0.f : 76.f;
+            ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - calW - (calW > 0.f ? 8.f : 0.f));
             snprintf(id, sizeof(id), "##m%doff", mi);
             if (ImGui::SliderInt(id, &off, -400, 400, "%d ms"))
                 s_offsetMS[mi].store(off);
-            ImGui::SameLine();
-            snprintf(id, sizeof(id), "%s##m%dcal", I18N::Tr(I18N::LBL_CALIB), mi);
-            if (ImGui::Button(id, ImVec2(calW, 0)))
+            if (mi != kModeCatch)
             {
-                int bn = 0;
-                double avg = BiasAvgMs(&bn);
-                if (bn >= 4)
+                ImGui::SameLine();
+                snprintf(id, sizeof(id), "%s##m%dcal", I18N::Tr(I18N::LBL_CALIB), mi);
+                int sampleCount = 0;
+                const double average = BiasAvgMs(&sampleCount);
+                ImGui::BeginDisabled(sampleCount < 4);
+                if (ImGui::Button(id, ImVec2(calW, 0)))
                 {
-                    int no = (int)lround((double)off + avg);
+                    int no = (int)lround((double)off + average);
                     if (no < -400) no = -400;
                     if (no > 400)  no = 400;
                     s_offsetMS[mi].store(no);
                     BiasClear();
-                    Log::Printf("[%dK] calibrated offset %d -> %d ms (avg %.1f)", cols, off, no, avg);
+                    Log::Printf("[%dK] calibrated offset %d -> %d ms (avg %.1f)", cols, off, no, average);
                 }
+                ImGui::EndDisabled();
             }
 
             // 判定宽度：严判 / 标准 / 宽判
-            int js = s_judgeSet[mi].load(std::memory_order_relaxed);
-            if (js < 0 || js > 2) js = 1;
-            const char* jwNames[3] = { I18N::Tr(I18N::LBL_JW0), I18N::Tr(I18N::LBL_JW1), I18N::Tr(I18N::LBL_JW2) };
-            ImGui::TextUnformatted(I18N::Tr(I18N::LBL_JUDGEW));
-            ImGui::SameLine();
-            ImGui::SetCursorPosX(colW);
-            ImGui::SetNextItemWidth(-14.f);
-            snprintf(id, sizeof(id), "##m%djw", mi);
-            if (ImGui::BeginCombo(id, jwNames[js]))
+            if (mi != kModeOsu)
             {
-                for (int i = 0; i < 3; i++)
+                int js = s_judgeSet[mi].load(std::memory_order_relaxed);
+                if (js < 0 || js > 2) js = 1;
+                const char* jwNames[3] = { I18N::Tr(I18N::LBL_JW0), I18N::Tr(I18N::LBL_JW1), I18N::Tr(I18N::LBL_JW2) };
+                ImGui::TextUnformatted(I18N::Tr(I18N::LBL_JUDGEW));
+                ImGui::SameLine();
+                ImGui::SetCursorPosX(colW);
+                ImGui::SetNextItemWidth(-14.f);
+                snprintf(id, sizeof(id), "##m%djw", mi);
+                if (ImGui::BeginCombo(id, jwNames[js]))
                 {
-                    bool sel = (i == js);
-                    if (ImGui::Selectable(jwNames[i], sel) && !sel)
+                    for (int i = 0; i < 3; i++)
                     {
-                        s_judgeSet[mi].store(i, std::memory_order_relaxed);
-                        BiasClear();
+                        bool sel = (i == js);
+                        if (ImGui::Selectable(jwNames[i], sel) && !sel)
+                        {
+                            s_judgeSet[mi].store(i, std::memory_order_relaxed);
+                            BiasClear();
+                        }
+                        if (sel)
+                            ImGui::SetItemDefaultFocus();
                     }
-                    if (sel)
-                        ImGui::SetItemDefaultFocus();
+                    ImGui::EndCombo();
                 }
-                ImGui::EndCombo();
             }
 
             // 转换风格 / 手法：4K~10K = 经典 / 叠 / 技 / 乱 / 切 / 冰火手法；
@@ -9793,14 +10452,17 @@ namespace Chart4K
                 ImGui::EndCombo();
             }
 
-            int op = s_opacity.load(std::memory_order_relaxed);
-            ImGui::TextUnformatted(I18N::Tr(I18N::LBL_BOARD));
-            ImGui::SameLine();
-            ImGui::SetCursorPosX(colW);
-            ImGui::SetNextItemWidth(-14.f);
-            snprintf(id, sizeof(id), "##m%dop", mi);
-            if (ImGui::SliderInt(id, &op, 0, 255))
-                s_opacity.store(op);
+            if (mi != kModeOsu)
+            {
+                int op = s_opacity.load(std::memory_order_relaxed);
+                ImGui::TextUnformatted(I18N::Tr(I18N::LBL_BOARD));
+                ImGui::SameLine();
+                ImGui::SetCursorPosX(colW);
+                ImGui::SetNextItemWidth(-14.f);
+                snprintf(id, sizeof(id), "##m%dop", mi);
+                if (ImGui::SliderInt(id, &op, 0, 255))
+                    s_opacity.store(op);
+            }
 
             // CATCH v2 不再使用键位（接盘由鼠标控制），隐藏键位行避免误解。
             if (mi != kModeCatch)
@@ -9809,6 +10471,15 @@ namespace Chart4K
                 snprintf(id, sizeof(id), "##m%dkb", mi);
                 DrawKeyBinder(id, mi);
                 ImGui::Spacing();
+            }
+            if (mi == kModeOsu)
+            {
+                static const int inputHint = I18N::Register("鼠标瞄准，两个键击打（默认 Z/X，可改键后确认）；鼠标左右键也可击打。校准需至少 4 次有效手动命中。",
+                    "滑鼠瞄準，兩個鍵擊打（預設 Z/X，可改鍵後確認）；滑鼠左右鍵也可擊打。校準需至少 4 次有效手動命中。",
+                    "Aim with the mouse; hit with two keys (default Z/X, confirm changes) or mouse buttons. Calibration needs 4 valid manual hits.",
+                    "マウスで狙い、2つのキー（初期 Z/X、変更は確定）かマウスボタンで打つ。補正には手動ヒット4回が必要。",
+                    "Наводите мышью; нажимайте две клавиши (Z/X, подтвердите изменения) или кнопки мыши. Калибровка требует 4 ручных попаданий.");
+                ImGui::TextWrapped("%s", I18N::Tr(inputHint));
             }
 
             bool hfx = s_hitFx.load(std::memory_order_relaxed);
@@ -9831,44 +10502,51 @@ namespace Chart4K
             ImGui::TextUnformatted(I18N::Tr(I18N::LBL_JUDGE));
 
             // ---- 上隐 / 下隐 / 自动调整延迟 ----
-            bool uh = s_upHide[mi].load(std::memory_order_relaxed);
-            snprintf(id, sizeof(id), "##m%duh", mi);
-            if (MiniToggle(id, &uh))
-                s_upHide[mi].store(uh, std::memory_order_relaxed);
-            ImGui::SameLine();
-            ImGui::TextUnformatted(I18N::Tr(I18N::LBL_UPHIDE));
-            ImGui::SameLine();
+            if (mi != kModeOsu)
             {
-                float tx3 = ImGui::GetCursorPosX() + 18.f;
-                if (tx3 < colW + 74.f) tx3 = colW + 74.f;
-                ImGui::SetCursorPosX(tx3);
+                bool uh = s_upHide[mi].load(std::memory_order_relaxed);
+                snprintf(id, sizeof(id), "##m%duh", mi);
+                if (MiniToggle(id, &uh))
+                    s_upHide[mi].store(uh, std::memory_order_relaxed);
+                ImGui::SameLine();
+                ImGui::TextUnformatted(I18N::Tr(I18N::LBL_UPHIDE));
+                ImGui::SameLine();
+                {
+                    float tx3 = ImGui::GetCursorPosX() + 18.f;
+                    if (tx3 < colW + 74.f) tx3 = colW + 74.f;
+                    ImGui::SetCursorPosX(tx3);
+                }
+                bool dh = s_dnHide[mi].load(std::memory_order_relaxed);
+                snprintf(id, sizeof(id), "##m%ddh", mi);
+                if (MiniToggle(id, &dh))
+                    s_dnHide[mi].store(dh, std::memory_order_relaxed);
+                ImGui::SameLine();
+                ImGui::TextUnformatted(I18N::Tr(I18N::LBL_DNHIDE));
             }
-            bool dh = s_dnHide[mi].load(std::memory_order_relaxed);
-            snprintf(id, sizeof(id), "##m%ddh", mi);
-            if (MiniToggle(id, &dh))
-                s_dnHide[mi].store(dh, std::memory_order_relaxed);
-            ImGui::SameLine();
-            ImGui::TextUnformatted(I18N::Tr(I18N::LBL_DNHIDE));
-            ImGui::SameLine();
-            {
-                float tx3 = ImGui::GetCursorPosX() + 18.f;
-                if (tx3 < colW + 200.f) tx3 = colW + 200.f;
-                ImGui::SetCursorPosX(tx3);
-            }
-            bool ao = s_autoOff[mi].load(std::memory_order_relaxed);
-            snprintf(id, sizeof(id), "##m%dao", mi);
-            if (MiniToggle(id, &ao))
-            {
-                s_autoOff[mi].store(ao, std::memory_order_relaxed);
-                BiasClear();
-            }
-            ImGui::SameLine();
-            ImGui::TextUnformatted(I18N::Tr(I18N::LBL_AUTOOFF));
-
-            // ---- 伪双押优化（4K / 5K / 6K / 10K / 16K；CATCH 无轨雨不适用） ----
-            //   冰与火里很多 15°/30° 伪双押（有时只 1°），实际就是双押；开启后把
-            //   "孤立、极小转角"的一对真正生成成同刻双押（而不是几毫秒的突然快轮）。
             if (mi != kModeCatch)
+            {
+                if (mi != kModeOsu)
+                {
+                    ImGui::SameLine();
+                    float tx3 = ImGui::GetCursorPosX() + 18.f;
+                    if (tx3 < colW + 200.f) tx3 = colW + 200.f;
+                    ImGui::SetCursorPosX(tx3);
+                }
+                bool ao = s_autoOff[mi].load(std::memory_order_relaxed);
+                snprintf(id, sizeof(id), "##m%dao", mi);
+                if (MiniToggle(id, &ao))
+                {
+                    s_autoOff[mi].store(ao, std::memory_order_relaxed);
+                    BiasClear();
+                }
+                ImGui::SameLine();
+                ImGui::TextUnformatted(I18N::Tr(I18N::LBL_AUTOOFF));
+            }
+
+            // ---- 伪多押优化（4K / 5K / 6K / 10K / 16K；CATCH 无轨雨不适用） ----
+            //   绝对毫秒窗内合并 2..4 个尖锐小角输入；BPM 越高，同一转角对应的
+            //   真实间隔越短，因此会自然允许三押/四押，而不是只做固定双押。
+            if (mi != kModeCatch && mi != kModeOsu)
             {
                 bool ps = s_pseudo2[mi].load(std::memory_order_relaxed) != 0;
                 snprintf(id, sizeof(id), "##m%dp2", mi);
@@ -9876,7 +10554,7 @@ namespace Chart4K
                 {
                     s_pseudo2[mi].store(ps ? 1 : 0, std::memory_order_relaxed);
                     InvalidateChart(nullptr, false);   // 立即按新开关重排谱面（不清空现有音符，无闪烁）
-                    Log::Printf("[UI] %dK pseudo-double -> %d", cols, (int)ps);
+                    Log::Printf("[UI] %dK pseudo-multi -> %d", cols, (int)ps);
                 }
                 ImGui::SameLine();
                 ImGui::TextUnformatted(I18N::Tr(I18N::LBL_PSEUDO2));
@@ -9889,8 +10567,10 @@ namespace Chart4K
                     const double winMs = PseudoDoubleWindowMs();
                     double degCap = winMs / 1000.0 * bpmNow * 6.0;   // 转角 = Δt · BPM · speed · 6
                     if (degCap > kPDSharpDeg) degCap = kPDSharpDeg;
-                    ImGui::TextDisabled("%s: %.0f ms · <= %.0f° @ %.0f BPM",
-                                        I18N::Tr(I18N::LBL_PSEUDO2_ADAPT), winMs, degCap, bpmNow);
+                    const int maxChord = bpmNow >= 320.0 ? 4 : bpmNow >= 220.0 ? 3 : 2;
+                    ImGui::TextDisabled("%s: %.0f ms · <= %.0f° · max %dK @ %.0f BPM",
+                                        I18N::Tr(I18N::LBL_PSEUDO2_ADAPT), winMs, degCap,
+                                        maxChord, bpmNow);
                 }
             }
 
@@ -9899,7 +10579,7 @@ namespace Chart4K
             //   其它风格（经典/叠/技/乱/切）根本不使用这两项，所以选其它风格时
             //   不显示，避免误解。布局上：标签独占一行、控件另起一行，
             //   长标签（"硬抗 BPM（越低越偏轮指）"）不再和滑块挤在同一行重叠。
-            if (style == kStyleAdo)
+            if (mi != kModeCatch && mi != kModeOsu && style == kStyleAdo)
             {
                 int hr = s_hardResist[mi].load(std::memory_order_relaxed);
                 ImGui::TextUnformatted(I18N::Tr(I18N::LBL_HARDRESIST));
@@ -9919,11 +10599,29 @@ namespace Chart4K
                 }
                 ImGui::SameLine();
                 ImGui::TextUnformatted(I18N::Tr(I18N::LBL_INNERROLL));
+
+                static const int handLabel = I18N::Register(
+                    "惯用手", "慣用手", "Dominant hand", "利き手", "Ведущая рука");
+                static const int rightHand = I18N::Register(
+                    "右手主手", "右手主手", "Right-handed", "右利き", "Правая");
+                static const int leftHand = I18N::Register(
+                    "左手主手", "左手主手", "Left-handed", "左利き", "Левая");
+                int handed = ModeSettingGet(mi, 17) ? 1 : 0;
+                const char* handNames[2] = { I18N::Tr(rightHand), I18N::Tr(leftHand) };
+                ImGui::TextUnformatted(I18N::Tr(handLabel));
+                ImGui::SetNextItemWidth(-1.f);
+                snprintf(id, sizeof(id), "##m%dhand", mi);
+                if (ImGui::Combo(id, &handed, handNames, 2))
+                {
+                    ModeSettingSet(mi, 17, handed);
+                    InvalidateChart(nullptr, false);
+                    ModeCfgSave();
+                }
             }
 
             // ---- 自动打歌 / 录制 ----（宏打歌已独立成「宏功能」页，这里不再重复）
             //   CATCH 自带"一键自动接"（CatchTick），不走通用自动/宏管线 → 隐藏该行。
-            if (mi != kModeCatch)
+            if (mi != kModeCatch && mi != kModeOsu)
             {
             bool ap = s_autoPlay[mi].load(std::memory_order_relaxed);
             snprintf(id, sizeof(id), "##m%dap", mi);
@@ -9934,6 +10632,7 @@ namespace Chart4K
                 if (!ap) AutoPlayStop();
                 if (ap)
                 {
+                    FireMacroSet(0);
                     // 自动打歌同样依赖对应模式的覆盖层：勾选即启用该模式（四模式互斥）。
                     for (int i = 0; i < kModeN; i++)
                         s_en[i].store(i == mi, std::memory_order_relaxed);
@@ -9952,6 +10651,7 @@ namespace Chart4K
             }
 
 
+            if (mi != kModeCatch)
             {
                 int bn = 0;
                 double avg = BiasAvgMs(&bn);
@@ -10030,7 +10730,7 @@ namespace Chart4K
             if (ImGui::SliderInt(id, &mh, 45, 1000, "H %d"))
                 s_miniH.store(mh);
             ImGui::SameLine();
-            snprintf(id, sizeof(id), "##m%dminiR", mi);
+            snprintf(id, sizeof(id), "%s##m%dminiR", I18N::Tr(I18N::BTN_RESET), mi);
             if (ImGui::Button(id, ImVec2(kBtnW, 0)))
             {
                 s_miniX.store(16);
@@ -10052,7 +10752,12 @@ namespace Chart4K
         {
             ImGui::TextUnformatted(I18N::Tr(I18N::MACRO_TITLE));
             ImGui::PushStyleColor(ImGuiCol_Text, IM_COL32(160, 166, 182, 255));
-            ImGui::TextWrapped("%s", I18N::Tr(I18N::MACRO_DESC));
+            static const int macroScope = I18N::Register("原生冰与火与键位模式的宏设置。CATCH 自动接盘、OSU 自动瞄准与点击在各自页面设置。",
+                "原生冰與火與鍵位模式的宏設定。CATCH 自動接盤、OSU 自動瞄準與點擊在各自頁面設定。",
+                "Macro settings for native ADOFAI and key modes. Configure CATCH and OSU autoplay on their own pages.",
+                "原生 ADOFAI とキーモードのマクロ設定。CATCH と OSU の自動プレイは各ページで設定。",
+                "Макросы ADOFAI и клавишных режимов. Автоигра CATCH и OSU на их страницах.");
+            ImGui::TextWrapped("%s", I18N::Tr(macroScope));
             ImGui::PopStyleColor();
             ImGui::Spacing();
 
@@ -10075,6 +10780,7 @@ namespace Chart4K
                 bool  first = true;
                 for (int bi = 0; bi <= kModeN; bi++)
                 {
+                    if (bi == kModeCatch || bi == kModeOsu || IsNativeReadMode(bi)) continue;
                     float bw = ImGui::CalcTextSize(labels[bi]).x + 22.f;    // 左右内边距
                     if (bw < 46.f) bw = 46.f;
                     if (bw > xEnd - x0) bw = xEnd - x0;                     // 单按钮不超过整行
@@ -10103,6 +10809,7 @@ namespace Chart4K
                             s_macroPlay[bi].store(nv, std::memory_order_relaxed);
                             if (nv)
                             {
+                                FireMacroSet(0);
                                 // 宏打歌和该模式共用键位/判定管线：勾选即启用对应模式辅助
                                 // （四模式互斥）。否则玩家只勾了宏、没开模式 → 覆盖层不铺，
                                 // 宏永远不跑（这就是"宏模式在别人电脑上不生效"的主因）。
@@ -10142,9 +10849,6 @@ namespace Chart4K
                 }
             }
             ImGui::PushStyleColor(ImGuiCol_Text, IM_COL32(140, 146, 162, 255));
-            ImGui::TextWrapped("%s", I18N::Tr(I18N::MACRO_MODES_HINT));
-            ImGui::PopStyleColor();
-            ImGui::PushStyleColor(ImGuiCol_Text, IM_COL32(140, 146, 162, 255));
             ImGui::TextWrapped("%s", I18N::Tr(I18N::MACRO_FIRE_HINT));
             ImGui::PopStyleColor();
 
@@ -10178,30 +10882,96 @@ namespace Chart4K
             if (ImGui::IsItemDeactivatedAfterEdit())
                 ModeCfgSave();
 
-            ImGui::Spacing();
-            if (ImGui::Button(I18N::Tr(I18N::MACRO_CALIB), ImVec2(150.f, 26.f)))
-            {
-                for (int mi = 0; mi < kModeN; mi++)
-                    s_autoOff[mi].store(true, std::memory_order_relaxed);
-                BiasClear();
-                Log::Printf("[macro] auto offset calibration enabled (all modes)");
-            }
-            ImGui::SameLine();
-            {
-                int bn = 0;
-                double avg = BiasAvgMs(&bn);
-                if (bn > 0)
-                    ImGui::TextDisabled("%s: %+.1f ms (%s)", I18N::Tr(I18N::LBL_BIAS), avg,
-                                        I18N::Tr(avg > 0 ? I18N::LBL_FAST : I18N::LBL_SLOW));
-                else
-                    ImGui::TextDisabled("%s: --", I18N::Tr(I18N::LBL_BIAS));
-            }
-            ImGui::PushStyleColor(ImGuiCol_Text, IM_COL32(140, 146, 162, 255));
-            ImGui::TextWrapped("%s", I18N::Tr(I18N::MACRO_CALIBHINT));
-            ImGui::PopStyleColor();
         }
         EndCard4K();
         ImGui::Spacing();
+
+        // 卡片 2：真实键盘宏（SendInput，与内存宏互斥）
+        BeginCard4K("##cardRealKb", 0.f);
+        {
+            static const int title = I18N::Register(
+                "真实键盘模式", "真實鍵盤模式", "Real keyboard macro", "実キーボードマクロ", "Реальная клавиатура");
+            static const int desc = I18N::Register(
+                "用 Windows SendInput 按真实键位演奏当前转谱结果。与内存宏互斥；推荐先准备 10K + 冰火手法。",
+                "用 Windows SendInput 按真實鍵位演奏目前轉譜結果。與內存巨集互斥；建議先準備 10K + 冰火手法。",
+                "Plays the current converted chart with real Windows SendInput key presses. Exclusive with memory macros; use 10K + ADOFAI hand-split.",
+                "Windows SendInput で現在の譜面を実キー入力します。メモリマクロとは排他。10K + 氷炎手法を推奨。",
+                "Играет текущий чарт реальными нажатиями SendInput. Несовместимо с макросом памяти; рекомендуются 10K + ADOFAI hand-split.");
+            static const int prep = I18N::Register(
+                "准备 10K · 冰火手法", "準備 10K · 冰火手法", "Prepare 10K / ADOFAI", "10K・氷炎手法を準備", "Подготовить 10K");
+            static const int jitterLabel = I18N::Register(
+                "真实键盘抖动", "真實鍵盤抖動", "Real-key jitter", "実キー揺らぎ", "Разброс реальных клавиш");
+            static const int keysLabel = I18N::Register(
+                "真实按键映射", "真實按鍵映射", "Physical key map", "実キー割当", "Карта клавиш");
+
+            ImGui::TextUnformatted(I18N::Tr(title));
+            ImGui::PushStyleColor(ImGuiCol_Text, IM_COL32(160, 166, 182, 255));
+            ImGui::TextWrapped("%s", I18N::Tr(desc));
+            ImGui::PopStyleColor();
+            ImGui::Spacing();
+
+            bool rk = RealKeyboardEnabled();
+            if (MiniToggle("##realkb_on", &rk))
+                RealKeyboardSet(rk ? 1 : 0);
+            ImGui::SameLine();
+            ImGui::TextUnformatted(rk ? "ON" : "OFF");
+            ImGui::SameLine();
+            if (ImGui::Button(I18N::Tr(prep), ImVec2(190.f, 26.f)))
+                RealKeyboardPrepare10K();
+
+            const int mode = ActiveModeIndex();
+            const int style = mode >= 0 ? s_style[mode].load(std::memory_order_relaxed) : -1;
+            if (rk && (mode < 0 || mode == kModeCatch || mode == kModeOsu ||
+                       IsNativeReadMode(mode) || style != kStyleAdo))
+            {
+                ImGui::PushStyleColor(ImGuiCol_Text, IM_COL32(232, 152, 88, 255));
+                ImGui::TextWrapped("%s", I18N::Tr(I18N::MACRO_HOOK_OFF));
+                ImGui::PopStyleColor();
+            }
+
+            int rj = RealKeyboardJitterGet();
+            ImGui::TextUnformatted(I18N::Tr(jitterLabel));
+            ImGui::SameLine();
+            ImGui::SetCursorPosX(150.f);
+            ImGui::SetNextItemWidth(-14.f);
+            if (ImGui::SliderInt("##realkb_jitter", &rj, 0, 100, "%d%%"))
+                RealKeyboardJitterSet(rj);
+
+            ImGui::Spacing();
+            ImGui::TextUnformatted(I18N::Tr(keysLabel));
+            static int capture = -1;
+            if (capture >= 0)
+            {
+                if (GetAsyncKeyState(VK_ESCAPE) & 0x8000)
+                    capture = -1;
+                else
+                {
+                    for (int vk = 1; vk < 256; vk++)
+                    {
+                        if (!KeyCapturable(vk) || !(GetAsyncKeyState(vk) & 0x8000))
+                            continue;
+                        RealKeyboardKeySet(capture, vk);
+                        capture = -1;
+                        break;
+                    }
+                }
+            }
+            const float gap = ImGui::GetStyle().ItemSpacing.x;
+            const float bw = (ImGui::GetContentRegionAvail().x - gap * 4.f) / 5.f;
+            for (int i = 0; i < 10; i++)
+            {
+                char nm[24], label[40];
+                KeyName(RealKeyboardKeyGet(i), nm, sizeof(nm));
+                snprintf(label, sizeof(label), "%s##realkey%d", capture == i ? "..." : nm, i);
+                if (UiKit::Button(label, label, ImVec2(bw, 29.f),
+                                  capture == i ? UiKit::BTN_PRIMARY : UiKit::BTN_NORMAL))
+                    capture = i;
+                if (i != 4 && i != 9) ImGui::SameLine(0.f, gap);
+            }
+        }
+        EndCard4K();
+        ImGui::Spacing();
+
     }
 
     // ---------------- 录制页（小窗录制：游戏原生画面 → H.264/MP4） ----------------
@@ -10349,6 +11119,12 @@ namespace Chart4K
             }
             ImGui::SameLine();
             ImGui::TextDisabled("%s%s", active ? "* " : "", paused ? I18N::Tr(I18N::REC_PAUSED_HINT) : "");
+            if (GameRecorder::Busy() && !active)
+            {
+                static const int finalizingLabel = I18N::Register("正在后台保存视频…", "正在背景儲存影片…",
+                    "Saving video in background...", "バックグラウンドで動画を保存中…", "Сохранение видео в фоне…");
+                ImGui::TextDisabled("%s", I18N::Tr(finalizingLabel));
+            }
         }
         EndCard4K();
     }
@@ -10364,6 +11140,7 @@ namespace Chart4K
     void ApiSetModeEnabled(int mi, bool on)
     {
         if (mi < 0 || mi >= kModeN) return;
+        if (on) FireMacroSet(0);
         for (int i = 0; i < kModeN; i++)
             s_en[i].store((i == mi) ? on : false, std::memory_order_relaxed);
         if (!on) s_macroPlay[mi].store(false, std::memory_order_relaxed);
@@ -10406,6 +11183,7 @@ namespace Chart4K
     void ApiSetStyle(int mi, int v)
     {
         if (mi < 0 || mi >= kModeN) return;
+        if (IsNativeReadMode(mi)) { ModeSettingSet(mi, 3, v); return; }
         if (v < 0) v = 0;
         if (v >= ApiStyleCount()) v = ApiStyleCount() - 1;
         s_style[mi].store(v, std::memory_order_relaxed);
@@ -10416,19 +11194,54 @@ namespace Chart4K
 
     const char* ApiModeName(int mi)
     {
-        static const char* kN[kModeN] = { "4K", "5K", "6K", "10K", "16K", "CATCH", "8K", "OSU" };
+        if (mi == kModeDancingLine) return DancingLineTitle();
+        if (mi == kModeMuseDash) return MuseDashTitle();
+        static const char* kN[kModeN] = { "4K", "5K", "6K", "10K", "16K", "CATCH", "8K", "OSU", "TAIKO", "", "" };
         return (mi >= 0 && mi < kModeN) ? kN[mi] : "-";
     }
 
     int ApiLevel() { return s_level.load(std::memory_order_relaxed); }
     double ApiSongTime() { return s_songTime.load(std::memory_order_relaxed); }
     double ApiBpm() { return (double)s_bpm.load(std::memory_order_relaxed); }
+    double ChartEndTime() { return s_chartEndT.load(std::memory_order_relaxed); }
+
+    bool ProbeNearestNote(double songTime, double maxDeltaSec,
+                          double* expectedTime, int* lane)
+    {
+        if (!std::isfinite(songTime) || !std::isfinite(maxDeltaSec) || maxDeltaSec <= 0.0)
+            return false;
+        std::lock_guard<std::mutex> lk(s_notesMutex);
+        if (s_notes.empty())
+            return false;
+        auto it = std::lower_bound(
+            s_notes.begin(), s_notes.end(), songTime,
+            [](const Note& n, double t) { return n.time < t; });
+        const Note* best = nullptr;
+        double bestDelta = maxDeltaSec;
+        if (it != s_notes.end())
+        {
+            const double d = std::abs(it->time - songTime);
+            if (d <= bestDelta) { best = &*it; bestDelta = d; }
+        }
+        if (it != s_notes.begin())
+        {
+            const Note& prev = *(it - 1);
+            const double d = std::abs(prev.time - songTime);
+            if (d <= bestDelta) { best = &prev; bestDelta = d; }
+        }
+        if (!best)
+            return false;
+        if (expectedTime) *expectedTime = best->time;
+        if (lane) *lane = best->lane;
+        return true;
+    }
 
     bool ApiPlaying()
     {
         CheatState::Status st;
         GameBridge::GetStatusSnapshot(&st);
-        return st.gameworld && !st.paused &&
+        return st.controllerAlive && (st.gameworld || (st.state >= 2 && st.state <= 4)) &&
+               st.state < 5 && !st.paused &&
                (s_songStarted.load(std::memory_order_relaxed) ||
                 s_noteCount.load(std::memory_order_relaxed) > 0);
     }

@@ -113,9 +113,9 @@
     <ClCompile Include="src\GameRecorder.cpp" />
     <ClCompile Include="src\UiKit.cpp" />
     <ClCompile Include="src\Menu.cpp" />
-    <ClCompile Include="src\ModManager.cpp" />
-    <ClCompile Include="src\ModLoader.cpp" />
     <ClCompile Include="src\ChartCore.cpp" />
+    <ClCompile Include="src\EditorDisplay.cpp" />
+    <ClCompile Include="src\InputRecord.cpp" />
     <ClCompile Include="src\SkinMsp.cpp" />
     <ClCompile Include="src\SkinLua.cpp" />
     <ClCompile Include="src\Chart4K.cpp" />
@@ -124,6 +124,12 @@
     <ClCompile Include="src\Chart10K.cpp" />
     <ClCompile Include="src\Chart16K.cpp" />
     <ClCompile Include="src\ChartCatch.cpp" />
+    <ClCompile Include="src\ChartTaiko.cpp" />
+    <ClCompile Include="src\ChartNative.cpp" />
+    <ClCompile Include="src\ChartDancingLine.cpp" />
+    <ClCompile Include="src\ChartMuseDash.cpp" />
+    <ClCompile Include="src\MuseSkin.cpp" />
+    <ClCompile Include="src\MuseInput.cpp" />
     <ClCompile Include="src\Chart8K.cpp" />
     <ClCompile Include="src\ChartOsu.cpp" />
     <ClCompile Include="src\SightRead.cpp" />
@@ -182,28 +188,23 @@
     <ClInclude Include="src\RenderHook.h" />
     <ClInclude Include="src\UiKit.h" />
     <ClInclude Include="src\Menu.h" />
-    <ClInclude Include="src\ModManager.h" />
-    <ClInclude Include="src\ModLoader.h" />
     <ClInclude Include="src\Chart4K.h" />
     <ClInclude Include="src\ChartCore.h" />
+    <ClInclude Include="src\EditorDisplay.h" />
+    <ClInclude Include="src\InputRecord.h" />
+    <ClInclude Include="src\ChartNative.h" />
+    <ClInclude Include="src\MuseSkin.h" />
+    <ClInclude Include="src\MuseInput.h" />
     <ClInclude Include="src\Lang.h" />
     <ClInclude Include="src\StreamMode.h" />
     <ClInclude Include="src\GameDir.h" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
-  <!-- UMM 部署：官方内核 + 桥接 Sidecar，产物落在 $(OutDir)umm\ -->
-  <Target Name="BuildUmmLoader" AfterTargets="Build">
-    <Exec Command="call &quot;$(RepoRoot)umm\sidecar\build.cmd&quot;" ContinueOnError="WarnAndContinue" />
-    <MakeDir Directories="$(OutDir)umm" />
-    <!-- 安装内核 = 官方 UnityModManager 0.32.5（MIT，随仓库分发） -->
-    <Copy SourceFiles="$(RepoRoot)umm\UnityModManager.dll" DestinationFolder="$(OutDir)umm" ContinueOnError="WarnAndContinue" Condition="Exists('$(RepoRoot)umm\UnityModManager.dll')" />
-    <Copy SourceFiles="$(RepoRoot)umm\Config.xml" DestinationFolder="$(OutDir)umm" ContinueOnError="WarnAndContinue" Condition="Exists('$(RepoRoot)umm\Config.xml')" />
-    <Copy SourceFiles="$(RepoRoot)umm\UnityModManager.xml" DestinationFolder="$(OutDir)umm" ContinueOnError="WarnAndContinue" Condition="Exists('$(RepoRoot)umm\UnityModManager.xml')" />
-    <!-- 桥接 Sidecar（工具页驱动官方内核用） -->
-    <Copy SourceFiles="$(RepoRoot)umm\AdofPerfectUmm.dll" DestinationFolder="$(OutDir)umm" ContinueOnError="WarnAndContinue" Condition="Exists('$(RepoRoot)umm\AdofPerfectUmm.dll')" />
-    <Copy SourceFiles="$(RepoRoot)umm\0Harmony.dll" DestinationFolder="$(OutDir)umm" ContinueOnError="WarnAndContinue" Condition="Exists('$(RepoRoot)umm\0Harmony.dll')" />
-    <Copy SourceFiles="$(RepoRoot)umm\dnlib.dll" DestinationFolder="$(OutDir)umm" ContinueOnError="WarnAndContinue" Condition="Exists('$(RepoRoot)umm\dnlib.dll')" />
-    <Copy SourceFiles="$(RepoRoot)umm\winhttp_x64.dll" DestinationFolder="$(OutDir)umm" ContinueOnError="WarnAndContinue" Condition="Exists('$(RepoRoot)umm\winhttp_x64.dll')" />
+  <Target Name="CopyMuseSkin" AfterTargets="Build">
+    <ItemGroup>
+      <MuseSkinFiles Include="$(RepoRoot)MuseSkin\**\*" />
+    </ItemGroup>
+    <Copy SourceFiles="@(MuseSkinFiles)" DestinationFiles="@(MuseSkinFiles->'$(OutDir)MuseSkin\%(RecursiveDir)%(Filename)%(Extension)')" SkipUnchangedFiles="true" />
   </Target>
   <ImportGroup Label="ExtensionTargets">
   </ImportGroup>

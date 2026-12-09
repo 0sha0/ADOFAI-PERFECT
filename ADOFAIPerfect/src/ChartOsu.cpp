@@ -1,14 +1,11 @@
 // ============================================================
 // ChartOsu.cpp — OSU「戳泡泡」= osu! standard 手法引擎 + 内置皮肤覆盖层
-//   玩法（与 PC 版 osu! 一致）：
 //     · 冰火砖 → 512x384 判定场上的 HitCircle（泡泡）；
 //     · 每个泡泡有一个由外向里收缩的 ApproachCircle，缩到与外圈重合时点击；
 //     · 鼠标移动瞄准 + 左键 / 右键 / Z / X 点击；
 //     · 判定窗按 OD 换算（osu! 官方数值，见 ModeDescOsu）；
-//     · 判定结果同步回冰与火原生判定（Great/Ok/Meh → Perfect，Miss → 断连击）。
 //   手法（osu! wiki: Gameplay/Jump、Gameplay/Stream）：
 //     Jump   = 1/2 拍大间距（快速甩动、单点）；Stream = 1/4 拍密集小间距（同向连打）。
-//   内置皮肤：完全按 osu! 默认皮肤版式程序化绘制（不读取任何外部 .msp / 皮肤目录）——
 //     白圈 + 连击色填充 + 中央数字 + 收缩判定环 + 光标拖尾，配色取 osu! 默认连击色。
 // ============================================================
 #include "Chart4K.h"
@@ -48,10 +45,10 @@ namespace Chart4K
     //       大 unit = jump（大跨甩动），和真实谱面的读谱手感一致；
     //     · 组与组之间换位（换位距离按快慢给：快音近、慢音远）；
     //     · 组内顺序用最近邻重排，从上一组末点接进去时总走最短的一条路，不会来回横跳；
-    //     · 每个落点都留场边距、彼此不重叠；长按（hold）在原地叠一注。
     //   style: 0=经典 1=跳 2=串 3=交互 4=双押 5=技术
     void GenerateOsu(const PadEv* ev, int n, int style, int level,
-                     float* outX, float* outY, int* outKey, int* outHoldIdx)
+                     float* outX, float* outY, int* outKey, int* outHoldIdx,
+                     int* outNumber, int* outCombo)
     {
         if (!outX || !outY || n <= 0) return;
         if (style < 0 || style > 5) style = 0;
@@ -81,10 +78,29 @@ namespace Chart4K
         float px = kOsuFieldW * 0.5f, py = kOsuFieldH * 0.55f;   // 上一注落点
         float gx[8], gy[8];
         int   gn = 0, gi = 0;
+        int combo = -1, number = 0;
+        double rhythmInterval = n > 1 ? ev[1].dt : 0.0;
 
         for (int i = 0; i < n; i++)
         {
             const PadEv& e = ev[i];
+            const bool gap = i > 0 && rhythmInterval > 0.0 &&
+                e.dt > std::max(0.25, rhythmInterval * 2.75);
+            const bool rhythmChange = i > 0 && i + 1 < n && rhythmInterval > 0.0 &&
+                e.dt > 0.0 && ev[i + 1].dt > 0.0 &&
+                fabs(ev[i + 1].dt - e.dt) <= std::max(0.008, e.dt * 0.12) &&
+                fabs(e.dt - rhythmInterval) > std::max(0.015, rhythmInterval * 0.30);
+            if (i == 0 || gap || rhythmChange)
+            {
+                combo++;
+                number = 0;
+                gi = gn;
+                if (rhythmChange) rhythmInterval = e.dt;
+                else if (gap && i + 1 < n && ev[i + 1].dt > 0.0)
+                    rhythmInterval = ev[i + 1].dt;
+            }
+            if (outNumber) outNumber[i] = ++number;
+            if (outCombo) outCombo[i] = combo;
             if (e.hold > 0.f)                     // 长按：原地叠一注（泡泡按住）
             {
                 outX[i] = px / kOsuFieldW;
@@ -161,16 +177,18 @@ namespace Chart4K
                 }
 
                 // 组内最近邻重排：从上一注出发，每一步都走到最近的一个落点
+                float previousX = px, previousY = py;
                 for (int a = 0; a < gn; a++)
                 {
                     int best = a; float bd = 1e18f;
                     for (int b2 = a; b2 < gn; b2++)
                     {
-                        const float dx = gx[b2] - px, dy = gy[b2] - py;
+                        const float dx = gx[b2] - previousX, dy = gy[b2] - previousY;
                         const float d = dx * dx + dy * dy;
                         if (d < bd) { bd = d; best = b2; }
                     }
                     if (best != a) { std::swap(gx[a], gx[best]); std::swap(gy[a], gy[best]); }
+                    previousX = gx[a]; previousY = gy[a];
                 }
             }
 
@@ -184,10 +202,11 @@ namespace Chart4K
     }
     const char* ModeDescOsu()
     {
-        return "OSU（戳泡泡）：鼠标瞄准 + 左/右键（或 Z / X）点击泡泡，"
+        return "OSU（戳泡泡）：鼠标瞄准 + 左/右键或键盘点击泡泡（默认 Z / X，可在页面改键并确认），"
                "判定环缩到外圈重合时命中。判定窗按 OD 换算（300 = 80-6*OD · 100 = 140-8*OD · "
                "50 = 200-10*OD · 超窗 MISS），结果同步回冰与火原生判定。"
-               "手法：经典 / 跳(Jump) / 串(Stream) / 交互 / 双押 / 技术；只用内置 osu! 皮肤。";
+               "轻量圆圈玩法：稳定组编号、提前引导、淡入与命中特效；密度可调。"
+               "手法：经典 / 跳(Jump) / 串(Stream) / 交互 / 双押 / 技术。";
     }
 
     void DrawOsuSettingsPage() { DrawModePage(kModeOsu); }
@@ -221,7 +240,8 @@ namespace Chart4K
     {
         CheatState::Status st;
         GameBridge::GetStatusSnapshot(&st);
-        const bool inPlay = st.bridgeReady && st.controllerAlive && st.gameworld && !st.paused;
+        const bool inPlay = st.bridgeReady && st.controllerAlive && st.gameworld &&
+                            st.state >= 1 && st.state < 5 && !st.paused;
 
         const bool mini = (GlobalSettingGet(23) != 0) && inPlay;
         RenderHook_SetCaptureWanted(mini);
@@ -241,16 +261,15 @@ namespace Chart4K
         float fx0, fy0, fw, fh;
         OsuFieldRect(gw, gh, &fx0, &fy0, &fw, &fh);
         const float sx = fw / kOsuFieldW;      // 判定场 → 屏幕像素缩放
-        const float sy = fh / kOsuFieldH;
         const float u  = gh / 1080.f;
         const float R  = OsuRadius() * sx;
-        const double clock = RenderClockOff(ModeSettingGet(kModeOsu, 2));
+        const double clock = OsuPresentationClock(RenderClockOff(ModeSettingGet(kModeOsu, 2)));
         const int   preemptMs = OsuPreemptMs();
         const double preempt  = preemptMs / 1000.0;
 
         static std::vector<OsuHit> s_snap;
-        if ((int)s_snap.size() < 4096) s_snap.resize(4096);
-        const int nTot = OsuNotes(s_snap.data(), (int)s_snap.size(), clock - preempt - 0.5);
+        if ((int)s_snap.size() < 1024) s_snap.resize(1024);
+        const int nTot = OsuNotes(s_snap.data(), (int)s_snap.size(), clock - preempt - 0.8, clock + preempt);
 
         ImGui::SetNextWindowPos(ImVec2(0, 0), ImGuiCond_Always);
         ImGui::SetNextWindowSize(ImVec2(gw, gh), ImGuiCond_Always);
@@ -274,89 +293,81 @@ namespace Chart4K
         dl->AddRect(ImVec2(fx0, fy0), ImVec2(fx0 + fw, fy0 + fh), IM_COL32(90, 110, 150, 70), 10.f * u, 0, 1.4f * u);
 
         // ---- 泡泡（HitCircle + ApproachCircle + 连击数字）----
-        int liveIdx = -1;
-        for (int i = 0; i < nTot; i++) if (s_snap[i].state == 0) { liveIdx = i; break; }
-        const int baseCombo = OsuCombo() + 1;
+        auto faded = [](ImU32 color, float alpha) {
+            return (color & ~IM_COL32_A_MASK) |
+                   ((ImU32)(255.f * std::clamp(alpha, 0.f, 1.f)) << IM_COL32_A_SHIFT);
+        };
 
-        // ---- 引导点（Follow Points）：与 osu! 默认皮肤一致 ----
-        //   · 不画连线，只有一串**白色小圆点**（osu! 默认 followpoint 就是白点）；
-        //   · 上一个泡泡命中后，圆点从它出发、沿直线**逐个亮起**滑向下一个泡泡；
-        //   · MISS / 长按叠泡泡 / 间隔过大 不引导；画在泡泡之下（先画）。
         {
             const float spacing = std::max(R * 1.00f, 22.f * u);
             for (int i = 0; i + 1 < nTot; i++)
             {
                 const OsuHit& a = s_snap[i];
                 const OsuHit& b = s_snap[i + 1];
-                if (a.state != 1) continue;                    // 只有已命中的泡泡才铺引导点
-                if (b.state != 0) continue;                    // 下一个已命中 / MISS：不再铺
-                if (a.hold > 0.f || b.hold > 0.f) continue;    // 长按叠泡泡：无引导
+                if (a.combo != b.combo || b.state != 0) continue;
                 const double gap = b.t - a.t;
                 if (gap <= 0.0 || gap > 2.0) continue;
                 if (b.t - clock > preempt + 0.05) break;       // b 还没进窗：后面更远（时间有序）
                 const float ax = fx0 + a.x * fw, ay = fy0 + a.y * fh;
                 const float dx = (fx0 + b.x * fw) - ax, dy = (fy0 + b.y * fh) - ay;
                 const float dist = sqrtf(dx * dx + dy * dy);
-                if (dist < spacing) continue;
-                int nf = (int)(dist / spacing);
+                if (dist < R * 2.3f) continue;
+                const float guideAlpha = std::clamp((float)((clock - b.t + preempt) / 0.4), 0.f, 1.f);
+                dl->AddLine(ImVec2(ax + dx / dist * R * 1.1f, ay + dy / dist * R * 1.1f),
+                            ImVec2(ax + dx * (1.f - R * 1.1f / dist), ay + dy * (1.f - R * 1.1f / dist)),
+                            faded(IM_COL32(160, 220, 255, 255), guideAlpha * 0.48f), std::max(2.f, 3.f * u));
+                int nf = (int)((dist - R * 2.2f) / spacing) + 1;
                 if (nf < 1) continue;
                 if (nf > 24) nf = 24;
-                float prog = (float)((clock - a.t) / gap);
-                if (prog < 0.f) prog = 0.f;
-                if (prog > 1.f) prog = 1.f;
-                const float reach = prog * (float)(nf + 1);    // 已经"流到"第几个槽位
                 for (int k = 1; k <= nf; k++)
                 {
-                    if ((float)k > reach) break;               // 还没轮到 → 不画（逐个亮起）
-                    const float fade = std::min(1.f, reach - (float)k);
-                    const float fr = (float)k / (float)(nf + 1);
+                    const float along = R * 1.1f + (dist - R * 2.2f) * (float)k / (float)(nf + 1);
+                    const float fr = along / dist;
+                    const double pointTime = a.t + gap * fr;
+                    const float fade = std::clamp((float)((clock - pointTime + 0.8) / 0.4), 0.f, 1.f) *
+                                       std::clamp((float)((pointTime + 0.4 - clock) / 0.4), 0.f, 1.f);
+                    if (fade <= 0.f) continue;
                     const float qx = ax + dx * fr, qy = ay + dy * fr;
-                    const float rr = R * 0.18f;
-                    dl->AddCircleFilled(ImVec2(qx, qy), rr, IM_COL32(255, 255, 255, (int)(140 * fade)), 20);
-                    dl->AddCircleFilled(ImVec2(qx, qy), rr * 0.55f, IM_COL32(255, 255, 255, (int)(205 * fade)), 16);
+                    const float directionX = dx / dist, directionY = dy / dist;
+                    const float arrow = std::max(6.f * u, R * 0.22f);
+                    const ImVec2 tip(qx + directionX * arrow, qy + directionY * arrow);
+                    dl->AddLine(ImVec2(qx - directionX * arrow - directionY * arrow,
+                                       qy - directionY * arrow + directionX * arrow),
+                                tip, faded(IM_COL32_WHITE, fade * 0.95f), std::max(2.f, 3.2f * u));
+                    dl->AddLine(ImVec2(qx - directionX * arrow + directionY * arrow,
+                                       qy - directionY * arrow - directionX * arrow),
+                                tip, faded(IM_COL32_WHITE, fade * 0.95f), std::max(2.f, 3.2f * u));
                 }
             }
         }
 
-        int runCombo = 0;
-        for (int i = 0; i < nTot; i++)
+        for (int i = nTot - 1; i >= 0; i--)
         {
             const OsuHit& nh = s_snap[i];
             const float cx = fx0 + nh.x * fw;
             const float cy = fy0 + nh.y * fh;
             const double dt = nh.t - clock;
             if (dt > preempt + 0.05) continue;
-            if (nh.state == 1)      runCombo++;
-            const int comboNum = baseCombo + (i - liveIdx >= 0 ? (i - liveIdx) : 0);
-            const ImU32 col = kOsuCombo[(unsigned)(comboNum - 1) & 3u];
-            const float alpha = 1.f;
-            if (nh.state == 2)      // MISS：整圈变红并淡出
-            {
-                dl->AddCircle(ImVec2(cx, cy), R, IM_COL32(237, 28, 36, 200), 64, R * 0.22f);
-                continue;
-            }
-            if (nh.state == 1)      // 已命中：只留一圈淡出的白环
-            {
-                const float a = 1.f - std::min(1.f, (float)(clock - nh.t) / 0.22f);
-                dl->AddCircle(ImVec2(cx, cy), R * (1.f + 0.25f * (1.f - a)),
-                              IM_COL32(255, 255, 255, (int)(200 * a)), 64, R * 0.20f * a + 1.f);
-                continue;
-            }
+            const int comboNum = nh.number;
+            const ImU32 col = kOsuCombo[(unsigned)nh.combo & 3u];
+            const float fadeIn = (float)(0.4 * std::min(1.0, preempt / 0.45));
+            const float alpha = std::clamp((float)(preempt - dt) / fadeIn, 0.f, 1.f);
+            if (nh.state != 0) continue;
             // 未命中：连击色外圈 + 白内圈 + 中央数字
-            dl->AddCircleFilled(ImVec2(cx, cy), R * 1.08f, IM_COL32(0, 0, 0, 110), 64);
-            dl->AddCircleFilled(ImVec2(cx, cy), R, col, 64);
-            dl->AddCircleFilled(ImVec2(cx, cy), R * 0.72f, IM_COL32(255, 255, 255, 26), 64);
-            dl->AddCircle(ImVec2(cx, cy), R * 0.86f, IM_COL32(255, 255, 255, (int)(235 * alpha)), 64, R * 0.14f);
-            dl->AddCircle(ImVec2(cx, cy), R, IM_COL32(255, 255, 255, (int)(150 * alpha)), 64, R * 0.06f);
+            dl->AddCircleFilled(ImVec2(cx, cy), R * 1.06f, faded(IM_COL32(0, 0, 0, 255), 0.42f * alpha), 64);
+            dl->AddCircleFilled(ImVec2(cx, cy), R, faded(IM_COL32(12, 15, 24, 255), 0.9f * alpha), 64);
+            dl->AddCircleFilled(ImVec2(cx, cy), R * 0.94f, faded(col, 0.38f * alpha), 64);
+            dl->AddCircle(ImVec2(cx, cy), R * 0.9f, faded(col, 0.85f * alpha), 64, std::max(1.f, R * 0.035f));
+            dl->AddCircle(ImVec2(cx, cy), R, faded(IM_COL32_WHITE, 0.95f * alpha), 64, std::max(1.5f, R * 0.075f));
             {
                 char nb[8];
                 snprintf(nb, sizeof(nb), "%d", comboNum);
                 const float fsz = R * 1.05f;
                 const ImVec2 ts = ImGui::GetFont()->CalcTextSizeA(fsz, FLT_MAX, 0.f, nb);
                 dl->AddText(ImGui::GetFont(), fsz, ImVec2(cx - ts.x * 0.5f + 1.f, cy - ts.y * 0.5f + 1.f),
-                            IM_COL32(0, 0, 0, 150), nb);
+                            faded(IM_COL32(0, 0, 0, 255), 0.6f * alpha), nb);
                 dl->AddText(ImGui::GetFont(), fsz, ImVec2(cx - ts.x * 0.5f, cy - ts.y * 0.5f),
-                            IM_COL32(255, 255, 255, 245), nb);
+                            faded(IM_COL32_WHITE, alpha), nb);
             }
             // 判定环：从 3x 半径收到 1x（缩到与圈重合时点击；osu! 默认皮肤的比例）
             if (dt > -0.28)
@@ -365,9 +376,44 @@ namespace Chart4K
                 if (t01 < 0.f) t01 = 0.f;
                 if (t01 > 1.f) t01 = 1.f;
                 const float ar = R * (3.f - 2.f * t01);
-                const int   aa = (int)(225 * std::min(1.f, (float)((preempt - dt) / (preempt * 0.35f))));
-                dl->AddCircle(ImVec2(cx, cy), ar, IM_COL32(255, 255, 255, aa), 72, R * 0.075f);
+                dl->AddCircle(ImVec2(cx, cy), ar, faded(col, alpha * 0.9f), 72, std::max(1.f, R * 0.05f));
             }
+        }
+
+        for (int index = 0; index < nTot; index++)
+        {
+            const OsuHit& hit = s_snap[index];
+            const double age = clock - hit.judgedAt;
+            if (hit.kind < 0 || age < 0.0 || age > 0.65) continue;
+            const ImVec2 center(fx0 + hit.x * fw, fy0 + hit.y * fh);
+            const float life = (float)age / 0.65f;
+            const float opacity = (1.f - life) * (1.f - life);
+            const ImU32 color = OsuJudgeColor(hit.kind);
+            if (hit.kind < 3 && GlobalSettingGet(28) != 0)
+            {
+                const float burst = std::min(1.f, (float)age / 0.28f);
+                dl->AddCircle(center, R * (1.f + burst * 0.8f), faded(color, opacity), 64,
+                              std::max(1.f, R * 0.1f * (1.f - burst)));
+                dl->AddCircleFilled(center, R * (1.f - burst * 0.25f),
+                                    faded(IM_COL32_WHITE, std::max(0.f, 1.f - (float)age / 0.12f) * 0.45f), 48);
+                for (int spark = 0; spark < 6; spark++)
+                {
+                    const float angle = (float)spark * 1.04719755f;
+                    const float sparkRadius = R * (1.15f + burst * 0.65f);
+                    const ImVec2 start(center.x + cosf(angle) * sparkRadius, center.y + sinf(angle) * sparkRadius);
+                    const ImVec2 end(start.x + cosf(angle) * R * 0.16f * (1.f - burst),
+                                     start.y + sinf(angle) * R * 0.16f * (1.f - burst));
+                    dl->AddLine(start, end, faded(color, opacity * 0.8f), std::max(1.f, 2.f * u));
+                }
+            }
+            if (GlobalSettingGet(29) == 0) continue;
+            const char* grade = OsuJudgeText(hit.kind);
+            const float fontSize = R * 0.75f * (1.f + 0.15f * (1.f - life));
+            const ImVec2 size = ImGui::GetFont()->CalcTextSizeA(fontSize, FLT_MAX, 0.f, grade);
+            const ImVec2 position(center.x - size.x * 0.5f, center.y - size.y * 0.5f - R * life * 0.5f);
+            dl->AddText(ImGui::GetFont(), fontSize, ImVec2(position.x + u, position.y + u),
+                        faded(IM_COL32(0, 0, 0, 255), opacity), grade);
+            dl->AddText(ImGui::GetFont(), fontSize, position, faded(color, opacity), grade);
         }
 
         // ---- 光标（osu! 默认：白圈 + 实心点 + 拖尾）----
@@ -375,8 +421,8 @@ namespace Chart4K
         //   RawInput / 覆盖层抢消息时停在原地，出现"画的光标和实际判定点不一致"。
         {
             float scx = -1.f, scy = -1.f;
-            const ImVec2 mp = RenderHook::GameCursorClientPos(&scx, &scy) ? ImVec2(scx, scy)
-                                                                          : ImGui::GetIO().MousePos;
+            const ImVec2 mp = OsuMacroEnabled() ? ImVec2(fx0 + OsuCursorX() * sx, fy0 + OsuCursorY() * sx) :
+                (RenderHook::GameCursorClientPos(&scx, &scy) ? ImVec2(scx, scy) : ImGui::GetIO().MousePos);
             if (mp.x >= 0.f && mp.x <= gw && mp.y >= 0.f && mp.y <= gh)
             {
                 const float cr = 18.f * u;
@@ -404,34 +450,46 @@ namespace Chart4K
 
         // ---- 判定文字 + 连击 ----
         {
-            const int kind = JudgeLastKind();
-            const double jt = JudgeLastTime();
-            if (kind >= 0 && kind < 4 && jt > -50.0)
+            char accuracy[32];
+            snprintf(accuracy, sizeof(accuracy), "%.2f%%", OsuAccuracy());
+            const float accuracySize = 30.f * u;
+            const ImVec2 accuracyExtent = ImGui::GetFont()->CalcTextSizeA(accuracySize, FLT_MAX, 0.f, accuracy);
+            dl->AddText(ImGui::GetFont(), accuracySize,
+                        ImVec2(fx0 + fw - accuracyExtent.x - 16.f * u, fy0 + 12.f * u),
+                        IM_COL32(255, 255, 255, 235), accuracy);
+            if (st.state == 1)
             {
-                const double age = clock - jt;
-                if (age >= -0.05 && age < 0.85)
-                {
-                    const float a = (float)std::max(0.0, 1.0 - age / 0.85);
-                    const char* jt2 = OsuJudgeText(kind);
-                    const float fsz = 44.f * u * (1.0f + 0.14f * a);
-                    const ImVec2 ts = ImGui::GetFont()->CalcTextSizeA(fsz, FLT_MAX, 0.f, jt2);
-                    const ImVec2 p(fx0 + fw * 0.5f - ts.x * 0.5f, fy0 + fh * 0.30f);
-                    dl->AddText(ImGui::GetFont(), fsz, ImVec2(p.x + 2.f, p.y + 2.f), IM_COL32(0, 0, 0, (int)(170 * a)), jt2);
-                    ImU32 jc = OsuJudgeColor(kind);
-                    jc = (jc & 0x00FFFFFFu) | ((ImU32)(255 * a) << 24);
-                    dl->AddText(ImGui::GetFont(), fsz, p, jc, jt2);
-                }
+                static const int readyLabel = I18N::Register("准备 · 看缩圈落点", "準備 · 看縮圈落點",
+                    "Ready - follow the approach circle", "準備 - アプローチサークルに注目", "Готовы - следите за кругом");
+                dl->AddText(ImGui::GetFont(), 20.f * u, ImVec2(fx0 + 16.f * u, fy0 + 16.f * u),
+                            IM_COL32(230, 235, 245, 210), I18N::Tr(readyLabel));
             }
             const int combo = OsuCombo();
-            if (combo > 2)
+            if (combo > 0)
             {
                 char cb[24];
                 snprintf(cb, sizeof(cb), "%dx", combo);
                 const float fsz = 30.f * u;
                 const ImVec2 ts = ImGui::GetFont()->CalcTextSizeA(fsz, FLT_MAX, 0.f, cb);
-                const ImVec2 p(fx0 + fw - ts.x - 26.f * u, fy0 + fh - ts.y - 22.f * u);
+                const ImVec2 p(fx0 + 22.f * u, fy0 + fh - ts.y - 22.f * u);
                 dl->AddText(ImGui::GetFont(), fsz, ImVec2(p.x + 1.5f, p.y + 1.5f), IM_COL32(0, 0, 0, 160), cb);
                 dl->AddText(ImGui::GetFont(), fsz, p, IM_COL32(255, 255, 255, 235), cb);
+            }
+        }
+
+        if (mini)
+        {
+            int captureWidth = 0, captureHeight = 0;
+            void* capture = RenderHook_GetCaptureTex(&captureWidth, &captureHeight);
+            if (capture && captureWidth > 0 && captureHeight > 0)
+            {
+                const ImVec2 position((float)GlobalSettingGet(24) * u, (float)GlobalSettingGet(25) * u);
+                const ImVec2 end(position.x + std::max(60.f, (float)GlobalSettingGet(26)) * u,
+                                 position.y + std::max(34.f, (float)GlobalSettingGet(27)) * u);
+                dl->AddRectFilled(ImVec2(position.x - 3.f * u, position.y - 3.f * u),
+                                  ImVec2(end.x + 3.f * u, end.y + 3.f * u), IM_COL32(0, 0, 0, 165), 7.f * u);
+                dl->AddImage(ImTextureRef((ImTextureID)(uintptr_t)capture), position, end);
+                dl->AddRect(position, end, IM_COL32(160, 220, 255, 230), 5.f * u, 0, 2.f * u);
             }
         }
 

@@ -2,14 +2,16 @@
 #include "MonoApi.h"
 #include "CheatState.h"
 #include "Chart4K.h"
+#include "ChartCore.h"
 #include "Log.h"
 #include "GameDetour.h"
+#include "EditorDisplay.h"
 
 #include <windows.h>
 #include <cstring>
 #include <cstdio>
-#include <vector>
-#include <mutex>
+#include <algorithm>
+#include <cmath>
 
 // ============================================================
 // 关键设计（由崩溃转储分析得出）：
@@ -74,6 +76,14 @@ namespace GameBridge
     static uint32_t g_offCurrentSeqID = 0;
     static uint32_t g_offLevelName = 0;
     static uint32_t g_offCurrentState = 0;
+    static uint32_t g_offStateMachine = 0;
+    static uint32_t g_offEngineState = 0;
+    static uint32_t g_offMappingState = 0;
+    static uint32_t g_offStateValue = 0;
+    static uint32_t g_offPlayerKeyTimes = 0;
+    static uint32_t g_offPlayerTaps = 0;
+    static uint32_t g_offFloorTapsNeeded = 0;
+    static uint32_t g_offMultipressFirst = 0;
     static uint32_t g_offPaused = 0;             // scrController._paused（private，Mono 可读）
     static uint32_t g_offDeaths = 0;             // static（值类型，metadata 偏移可用）
     static uint32_t g_offCheckpoints = 0;        // static
@@ -102,6 +112,16 @@ namespace GameBridge
     static uint32_t g_offFloorHoldLen = 0;     // scrFloor.holdLength (int)
     static uint32_t g_offFloorHoldComp = 0;    // scrFloor.holdCompletion (float)
     static uint32_t g_offCsCrotchet = 0;       // scrConductor.crotchetAtStart (double)
+    static uint32_t g_offCsStarted = 0;
+    static uint32_t g_offCsSong = 0;
+    static uint32_t g_offCsBpm = 0;
+    static uint32_t g_offPlayerAlive = 0;
+    static uint32_t g_offPlayerResponsive = 0;
+    static uint32_t g_offCutscene = 0;
+    static uint32_t g_offFloorEntry = 0;
+    static uint32_t g_offFloorPitchEntry = 0;
+    static uint32_t g_offFloorMidSpin = 0;
+    static uint32_t g_offFloorAuto = 0;
     static int      g_maxCombo = 0;            // 本关历史最大连击（桥接侧统计）
 
     // 主线程开关应用（mono API 只能在游戏主线程调用）
@@ -112,6 +132,9 @@ namespace GameBridge
     static MonoMethod*     g_mtdGetData = nullptr;    // RDConstants.get_data
     static bool     g_cheatAppliedNoFail = false;
     static bool     g_cheatAppliedAuto = false;
+    static bool     g_autoOverrideActive = false;
+    static bool     g_autoBeforeOverride = false;
+    static MonoObject* g_autoOverrideData = nullptr;
 
     static bool g_ready = false;
     static bool g_offsetsReady = false;
@@ -466,6 +489,24 @@ namespace GameBridge
             g_offLevelName = FieldOffset(g_clsController, "levelName");
         if (!g_offCurrentState)
             g_offCurrentState = FieldOffset(g_clsController, "currentState");
+        if (!g_offStateMachine)
+        {
+            MonoClass* behaviour = mono_class_from_name(g_img, "MonsterLove.StateMachine", "StateBehaviour");
+            MonoClass* engine = mono_class_from_name(g_img, "MonsterLove.StateMachine", "StateEngine");
+            MonoClass* mapping = mono_class_from_name(g_img, "MonsterLove.StateMachine", "StateMapping");
+            MonoClass* states = mono_class_from_name(g_img, "", "States");
+            g_offStateMachine = FieldOffset(behaviour, "_stateMachine");
+            g_offEngineState = FieldOffset(engine, "currentState");
+            g_offMappingState = FieldOffset(mapping, "state");
+            g_offStateValue = FieldOffset(states, "value__");
+        }
+        if (!g_offPlayerKeyTimes)
+        {
+            g_offPlayerKeyTimes = FieldOffset(g_clsPlayer, "keyTimes");
+            g_offPlayerTaps = FieldOffset(g_clsPlayer, "tapsOnThisFloor");
+            g_offFloorTapsNeeded = FieldOffset(g_clsFloorBr, "tapsNeeded");
+            g_offMultipressFirst = FieldOffset(g_clsController, "multipressAndHasPressedFirstPress");
+        }
         if (!g_offLevelSkipped)
             g_offLevelSkipped = FieldOffset(g_clsController, "levelWasSkipped");
         if (!g_offPaused)
@@ -545,6 +586,25 @@ namespace GameBridge
         }
         if (g_clsConductor && !g_offCsCrotchet)
             g_offCsCrotchet = FieldOffset(g_clsConductor, "crotchetAtStart");
+        if (g_clsConductor && !g_offCsStarted)
+        {
+            g_offCsStarted = FieldOffset(g_clsConductor, "hasSongStarted");
+            g_offCsSong = FieldOffset(g_clsConductor, "song");
+            g_offCsBpm = FieldOffset(g_clsConductor, "bpm");
+        }
+        if (g_clsPlayer && !g_offPlayerAlive)
+        {
+            g_offPlayerAlive = FieldOffset(g_clsPlayer, "alive");
+            g_offPlayerResponsive = FieldOffset(g_clsPlayer, "responsive");
+        }
+        if (!g_offCutscene) g_offCutscene = FieldOffset(g_clsController, "isCutscene");
+        if (g_clsFloorBr && !g_offFloorEntry)
+        {
+            g_offFloorEntry = FieldOffset(g_clsFloorBr, "entryTime");
+            g_offFloorPitchEntry = FieldOffset(g_clsFloorBr, "entryTimePitchAdj");
+            g_offFloorMidSpin = FieldOffset(g_clsFloorBr, "midSpin");
+            g_offFloorAuto = FieldOffset(g_clsFloorBr, "auto");
+        }
         if (!g_csInst.valid)
         {
             uint32_t off = FieldOffset(g_clsConductor, "_instance");
@@ -619,22 +679,6 @@ namespace GameBridge
         PostTask(kTaskCheats);   // 由主线程任务真正调用 scrController.Restart
     }
 
-    // ---- 通用主线程任务队列 ----
-    struct MainWork { void (*fn)(void*); void* ctx; };
-    static std::mutex g_workMx;
-    static std::vector<MainWork> g_work;
-    static const long kTaskWork = 4;
-
-    void QueueMainThreadWork(void (*fn)(void*), void* ctx)
-    {
-        if (!fn) return;
-        {
-            std::lock_guard<std::mutex> lk(g_workMx);
-            g_work.push_back(MainWork{ fn, ctx });
-        }
-        PostTask(kTaskWork);
-    }
-
     static void ApplyCheatsMainThread();   // 定义见下（开关应用，仅主线程）
     static void RestartLevelMainThread();  // 定义见下（CATCH 漏音即死：重开本关）
 
@@ -663,8 +707,6 @@ namespace GameBridge
             g_ctrlFreshPub.store(true, std::memory_order_release);
         }
     }
-
-    static thread_local int t_initDepth = 0;
 
     // ---- 测试钩子：ADOFAI_PERFECT_QUITTEST=<秒> ----
     //   到点后用游戏自己的 UnityEngine.Application.Quit() 退出，
@@ -834,19 +876,16 @@ namespace GameBridge
         mono_runtime_invoke(m, ctrl, args, &exc);
         Log::Printf("[test] level auto-load invoked: '%s' exc=%p", s_path, (void*)exc);
     }
-    struct InitDepthScope { InitDepthScope() { ++t_initDepth; } ~InitDepthScope() { --t_initDepth; } };
-
     // 真正的主线程工作（含 C++ 对象，不能直接放进 __try）
     static void MainThreadInitTaskInner()
     {
-        InitDepthScope depthScope;
         long flags = InterlockedExchange(&g_taskFlags, 0);
         static DWORD s_lastInitLog = 0;
         if ((flags & kTaskInit) && GetTickCount() - s_lastInitLog > 60000)
         {
             s_lastInitLog = GetTickCount();
-            Log::Printf("[Bridge] main-thread init task running tid=%lu depth=%d",
-                        (unsigned long)GetCurrentThreadId(), t_initDepth);
+            Log::Printf("[Bridge] main-thread init task running tid=%lu",
+                        (unsigned long)GetCurrentThreadId());
         }
         InitCore(true);                 // 元数据解析（主线程 = mono 托管线程）
         QuitTestTick();
@@ -856,28 +895,10 @@ namespace GameBridge
         GameDetour::TickQuitHookOnMainThread();
         // 冰与火宏：scrPlayer 判定入口钩子（同样受 mono_compile_method 主线程约束）
         GameDetour::TickInputHookOnMainThread();
+        // 编辑器左侧装饰列表：读取遮罩类型并缓存每行屏幕矩形
+        EditorDisplay::TickHookOnMainThread();
         RefreshControllerInstanceMainThread();
         Chart4K::MainThreadResolve();   // 4K 辅助：主线程安全创建 vtable / 解析偏移
-        // 只要队列里有工作就跑（不再依赖 kTaskWork 标志）：
-        //   某些 MOD 的 Load/OnToggle 会弹出 Win32 模态对话框（如 Creplay 的
-        //   System.Windows.Forms.MessageBox）。模态循环仍会 DispatchMessage 本线程所有窗口的消息，
-        //   于是 kMsgBridgeInit -> MainThreadInitTask 会被重入；此时若坚持看 kTaskWork 标志，
-        //   排在后面的 MOD 就永远加载不到。无条件排空队列后，后续 MOD 在重入帧里继续加载。
-        // 逐条"取出即执行"（而不是一次性 swap 到局部数组）：
-        //   Creplay 这类 MOD 会在 Load/OnToggle 里弹 Win32 模态对话框，模态循环仍会
-        //   DispatchMessage 本线程的消息 -> kMsgBridgeInit -> 本函数被重入（depth=2）。
-        //   任务保留在共享队列里，重入帧才能继续把后面的 MOD 加载完（官方 UMM 在这里会整体卡死）。
-        for (;;)
-        {
-            MainWork job;
-            {
-                std::lock_guard<std::mutex> lk(g_workMx);
-                if (g_work.empty()) break;
-                job = g_work.front();
-                g_work.erase(g_work.begin());
-            }
-            if (job.fn) job.fn(job.ctx);
-        }
         if ((flags & kTaskCheats) || CheatState::NoDeath.load(std::memory_order_relaxed) ||
             CheatState::AutoCombo.load(std::memory_order_relaxed))
             ApplyCheatsMainThread();
@@ -887,16 +908,26 @@ namespace GameBridge
     {
         // 卸载路径的摘钩请求优先处理：即使游戏已进入退出流程也必须执行，
         // 否则 FreeLibrary 后残留的 detour 会让下一次 Application.Quit 跳到已卸载内存。
+        // 三路摘钩请求可能同时存在（卸载会依次请求），必须在同一次主线程
+        // 任务里全部处理。它们只做 DetourDetach，不调用 mono，退出流程中也安全。
+        bool detaching = false;
         if (GameDetour::QuitHookDetachRequested())
         {
-            GameDetour::TickQuitHookOnMainThread();   // 只做 DetourDetach，不调用 mono
-            return;
+            GameDetour::TickQuitHookOnMainThread();
+            detaching = true;
         }
         if (GameDetour::InputHookDetachRequested())
         {
-            GameDetour::TickInputHookOnMainThread();  // 只做 DetourDetach，不调用 mono
-            return;
+            GameDetour::TickInputHookOnMainThread();
+            detaching = true;
         }
+        if (EditorDisplay::HookDetachRequested())
+        {
+            EditorDisplay::TickHookOnMainThread();
+            detaching = true;
+        }
+        if (detaching)
+            return;
         if (CheatState::GameQuitting.load(std::memory_order_relaxed))
             return;                       // 退出流程里不再调用 Mono（否则可能与运行时锁死锁）
         // 游戏已经不出帧（退出中 / 设备丢失 / 长时间挂起）：本帧不执行 Mono 工作。
@@ -981,13 +1012,17 @@ namespace GameBridge
             return;
 
         bool wantNoFail = CheatState::NoDeath.load(std::memory_order_relaxed);
-        bool wantAuto = CheatState::AutoCombo.load(std::memory_order_relaxed);
+        const bool nativeMacro = Chart4K::FireMacroEnabled() || Chart4K::CatchAssistEnabled();
+        const bool overrideAuto = CheatState::AutoCombo.load(std::memory_order_relaxed) ||
+                                  Chart4K::TrackAutoPlayEnabled() || nativeMacro;
+        bool wantAuto = CheatState::AutoCombo.load(std::memory_order_relaxed) ||
+                        Chart4K::TrackAutoPlayEnabled();
 
         // 冰与火宏 / CATCH 打歌引擎：宏要自己按键打歌 ⇒ 必须抑制游戏内置自动演奏
         // （RDC.auto）；否则 Auto 会满判，CATCH 判什么背景就体现不出来。
         // 注意：**不再**替用户强开不死 —— 正常打歌即可，宏的拟人失误照原生判定处理，
         // （CATCH 判 MISS 时背景原关也确实会 TooEarly/TooLate → 死亡/重开）。
-        if (Chart4K::FireMacroEnabled() || Chart4K::CatchAssistEnabled())
+        if (nativeMacro)
             wantAuto = false;
 
         // ---- 不死模式：scrController.noFail ----
@@ -1038,13 +1073,23 @@ namespace GameBridge
                 {
                     bool cur = false;
                     mono_field_get_value(data, g_fieldAuto, &cur);
-                    if (cur != wantAuto)
+                    if (overrideAuto && (!g_autoOverrideActive || g_autoOverrideData != data))
+                    {
+                        g_autoBeforeOverride = cur;
+                        g_autoOverrideData = data;
+                    }
+                    if (!overrideAuto)
+                        wantAuto = g_autoOverrideActive && g_autoOverrideData == data
+                                       ? g_autoBeforeOverride : cur;
+                    if (cur != wantAuto && (overrideAuto || g_autoOverrideActive))
                     {
                         bool v = wantAuto;
                         mono_field_set_value(data, g_fieldAuto, &v);
                         Log::Printf("[Bridge] RDC.auto <- %d (main thread)", (int)v);
                     }
                     g_cheatAppliedAuto = wantAuto;
+                    g_autoOverrideActive = overrideAuto;
+                    if (!overrideAuto) g_autoOverrideData = nullptr;
                 }
             }
         }
@@ -1094,14 +1139,21 @@ namespace GameBridge
     void TickCheatsFast()
     {
         static DWORD s_last = 0;
+        static int s_lastPolicy = -1;
+        const int policy = (CheatState::NoDeath.load(std::memory_order_relaxed) ? 1 : 0) |
+                           (CheatState::AutoCombo.load(std::memory_order_relaxed) ? 2 : 0) |
+                           (Chart4K::TrackAutoPlayEnabled() ? 4 : 0) |
+                           (Chart4K::FireMacroEnabled() || Chart4K::CatchAssistEnabled() ? 8 : 0);
         DWORD now = GetTickCount();
-        if (now - s_last < 100) return;
+        if (policy == s_lastPolicy && now - s_last < 100) return;
+        s_lastPolicy = policy;
         s_last = now;
         if (CheatState::GameQuitting.load(std::memory_order_relaxed)) return;
         if (!CheatState::NoDeath.load(std::memory_order_relaxed) &&
             !CheatState::AutoCombo.load(std::memory_order_relaxed) &&
             !Chart4K::FireMacroEnabled() &&
-            !Chart4K::AnyAssistEnabled())
+            !Chart4K::TrackAutoPlayEnabled() && !Chart4K::CatchAssistEnabled() &&
+            !g_autoOverrideActive && !g_cheatAppliedNoFail)
             return;
         ApplyCheatsMainThread();
     }
@@ -1126,6 +1178,16 @@ namespace GameBridge
         AcquireSRWLockExclusive(&g_statusLock);
         g_status = st;
         ReleaseSRWLockExclusive(&g_statusLock);
+    }
+
+    static int ReadControllerState(void* controller)
+    {
+        void* engine = ReadInst<void*>(controller, g_offStateMachine, nullptr);
+        void* mapping = ReadInst<void*>(engine, g_offEngineState, nullptr);
+        void* state = ReadInst<void*>(mapping, g_offMappingState, nullptr);
+        return state && g_offStateValue
+                   ? ReadInst<int>(state, g_offStateValue, -1)
+                   : ReadInst<int>(controller, g_offCurrentState, -1);
     }
 
     static void ReadStatusInner()
@@ -1160,7 +1222,7 @@ namespace GameBridge
         }
 
         st.gameworld = ReadInst<bool>(ctrl, g_offGameworld, false);
-        st.state = ReadInst<int>(ctrl, g_offCurrentState, -1);
+        st.state = ReadControllerState(ctrl);
         st.paused = g_offPaused ? ReadInst<bool>(ctrl, g_offPaused, false) : false;
         st.floorIndex = ReadInst<int>(ctrl, g_offCurrentSeqID, -1) + 1;
         st.deaths = ReadStatic<int>(g_vtController, g_offDeaths, 0);
@@ -1213,6 +1275,7 @@ namespace GameBridge
                     st.hitTotal = size > 0 ? size : 0;
                     if (items && size > 0)
                     {
+                        st.lastHitMargin = *(int*)((char*)items + 0x20 + (size_t)(size - 1) * 4);
                         for (int i = size - 1; i >= 0 && i > size - 8192; i--)
                         {
                             int m = *(int*)((char*)items + 0x20 + (size_t)i * 4);
@@ -1355,6 +1418,7 @@ namespace GameBridge
         out->player = player;
         void* ps = player ? ReadInst<void*>(player, g_offPlayerPS, nullptr) : nullptr;
         void* planet = (ps && g_offPSChosen) ? ReadInst<void*>(ps, g_offPSChosen, nullptr) : nullptr;
+        out->planet = planet;
 
         void* ctrl = g_ctrlFreshPub.load(std::memory_order_acquire)
                          ? g_ctrlFresh.load(std::memory_order_acquire)
@@ -1363,11 +1427,13 @@ namespace GameBridge
                                 : nullptr);
         if (ctrl)
         {
+            out->controller = ctrl;
+            out->stateMachine = ReadInst<void*>(ctrl, g_offStateMachine, nullptr);
             if (g_offGameworld)    out->gameworld = ReadInst<bool>(ctrl, g_offGameworld, false);
             if (g_offPaused)       out->paused    = ReadInst<bool>(ctrl, g_offPaused, false);
             if (g_offCurrentState)
             {
-                out->state     = ReadInst<int>(ctrl, g_offCurrentState, -1);
+                out->state     = ReadControllerState(ctrl);
                 out->inControl = (out->state == 4);      // States.PlayerControl
             }
         }
@@ -1377,7 +1443,7 @@ namespace GameBridge
         }
 
         double speed = (ps && g_offPSSpeed) ? ReadInst<double>(ps, g_offPSSpeed, 1.0) : 1.0;
-        out->speed = (speed > 0.02 && speed < 100.0) ? speed : 1.0;
+        out->speed = std::isfinite(speed) && speed > 0.0 ? speed : 1.0;
 
         // 每秒 180°（π/拍，与 scrPlanet.Update_RefreshAngles 的角度公式同源）：
         //   angle = snappedLastAngle + (songpos - player.lastHit)/crotchet * π * speed * dir
@@ -1385,10 +1451,18 @@ namespace GameBridge
         if (g_csInst.valid && g_offCsCrotchet)
         {
             void* cs = ReadStatic<void*>(g_vtConductor, g_csInst.offset, nullptr);
+            out->conductor = cs;
             double crotchet = cs ? ReadInst<double>(cs, g_offCsCrotchet, 0.0) : 0.0;
-            if (crotchet > 0.0005 && crotchet < 60.0)
+            if (std::isfinite(crotchet) && crotchet > 0.0)
                 out->crotchet = crotchet;
+            if (ctrl && out->state == 0 && out->gameworld && cs && g_offCsStarted)
+                out->inControl = ReadInst<bool>(cs, g_offCsStarted, false);
         }
+        if (!player || (g_offPlayerAlive && !ReadInst<bool>(player, g_offPlayerAlive, false)) ||
+            (g_offPlayerResponsive && !ReadInst<bool>(player, g_offPlayerResponsive, false)) ||
+            (ctrl && g_offCutscene && ReadInst<bool>(ctrl, g_offCutscene, false)))
+            out->inControl = false;
+        out->tapsCompleted = ReadInst<int>(player, g_offPlayerTaps, 0);
 
         if (!planet)
             return;
@@ -1406,13 +1480,163 @@ namespace GameBridge
             if (g_offFloorHoldComp) out->holdCompletion = (double)ReadInst<float>(floor, g_offFloorHoldComp, 0.f);
             void* nf = g_offFloorNext ? ReadInst<void*>(floor, g_offFloorNext, nullptr) : nullptr;
             out->hasNext = (nf != nullptr);
+            out->nextFloor = nf;
+            out->nextTapsNeeded = std::max(1, ReadInst<int>(nf, g_offFloorTapsNeeded, 1));
+            out->nextMidSpin = ReadInst<bool>(nf, g_offFloorMidSpin, false);
+            out->nextAuto = ReadInst<bool>(nf, g_offFloorAuto, false);
+            if (nf && g_offFloorEntry)
+            {
+                out->nextTime = ReadInst<double>(nf, g_offFloorEntry, 0.0);
+                out->nextPitchTime = g_offFloorPitchEntry
+                                        ? ReadInst<double>(nf, g_offFloorPitchEntry, out->nextTime)
+                                        : out->nextTime;
+            }
             if (nf && g_offFloorMargin)
             {
                 double ms = ReadInst<double>(nf, g_offFloorMargin, 1.0);
-                out->marginScale = (ms > 0.01 && ms < 100.0) ? ms : 1.0;
+                out->marginScale = std::isfinite(ms) && ms > 0.0 ? ms : 1.0;
             }
         }
         out->ok = true;
+    }
+
+    static void LogAssistHit(double frac)
+    {
+        static const bool diagnose = [] {
+            char value[8] = {};
+            return GetEnvironmentVariableA("ADOFAI_PERFECT_DIAG", value, sizeof(value)) > 0 && value[0] == '1';
+        }();
+        if (!diagnose) return;
+        ReadStatusInner();
+        CheatState::Status status;
+        GetStatusSnapshot(&status);
+        Log::Printf("[assist-native] grade=%+.2f floor=%d state=%s combo=%d hits=%d perfect=%d good=%d miss=%d",
+                    frac, status.floorIndex, status.stateName, status.combo, status.hitTotal,
+                    status.hitCounts[3], status.hitCounts[1] + status.hitCounts[5],
+                    status.hitCounts[0] + status.hitCounts[6] + status.hitCounts[8]);
+    }
+
+    bool PrepareMacroInput(const FireCtx& ctx)
+    {
+        if (!ctx.player || !ctx.controller || !g_offPlayerKeyTimes || !mono_runtime_invoke)
+            return false;
+        MonoObject* keyTimes = (MonoObject*)ReadInst<void*>(ctx.player, g_offPlayerKeyTimes, nullptr);
+        if (!keyTimes) return false;
+        static MonoMethod* clear = mono_class_get_method_from_name(mono_object_get_class(keyTimes), "Clear", 0);
+        if (!clear) return false;
+        MonoObject* exc = nullptr;
+        mono_runtime_invoke(clear, keyTimes, nullptr, &exc);
+        if (exc) return false;
+        if (g_offMultipressFirst)
+            *(bool*)((char*)ctx.controller + g_offMultipressFirst) = false;
+        return true;
+    }
+
+    bool ReadNativeHitWindows(const FireCtx& ctx, double* counted, double* perfect, double* pure)
+    {
+        if (!ctx.ok || !ctx.conductor || !counted || !perfect || !pure ||
+            !g_offCsSong || !g_offCsBpm || !mono_runtime_invoke)
+            return false;
+        static MonoClass* misc = mono_class_from_name(g_img, "", "scrMisc");
+        static MonoMethod* boundary = misc
+            ? mono_class_get_method_from_name(misc, "GetAdjustedAngleBoundaryInDeg", 4) : nullptr;
+        MonoObject* song = (MonoObject*)ReadInst<void*>(ctx.conductor, g_offCsSong, nullptr);
+        if (!song || !boundary) return false;
+        static MonoMethod* pitchGetter = mono_class_get_method_from_name(mono_object_get_class(song), "get_pitch", 0);
+        if (!pitchGetter) return false;
+        MonoObject* exc = nullptr;
+        MonoObject* pitchBox = mono_runtime_invoke(pitchGetter, song, nullptr, &exc);
+        if (exc || !pitchBox) return false;
+        double pitch = (double)*(float*)mono_object_unbox(pitchBox);
+        double bpmSpeed = (double)ReadInst<float>(ctx.conductor, g_offCsBpm, 0.f) * ctx.speed;
+        double margin = ctx.marginScale;
+        auto getBoundary = [&](int kind, double* out) {
+            void* args[] = { &kind, &bpmSpeed, &pitch, &margin };
+            MonoObject* error = nullptr;
+            MonoObject* value = mono_runtime_invoke(boundary, nullptr, args, &error);
+            if (error || !value) return false;
+            *out = *(double*)mono_object_unbox(value);
+            return std::isfinite(*out) && *out > 0.0;
+        };
+        return getBoundary(0, counted) && getBoundary(1, perfect) && getBoundary(2, pure);
+    }
+
+    static MonoMethod* ResolveHitMethod()
+    {
+        // 2026-11 game update: Hit(bool) -> Hit(long? hitTick, bool isAuto).
+        // Keep the old arity as a fallback for older game builds.
+        static MonoMethod* hit2 = g_clsPlayer
+            ? mono_class_get_method_from_name(g_clsPlayer, "Hit", 2) : nullptr;
+        if (hit2)
+            return hit2;
+        static MonoMethod* hit1 = g_clsPlayer
+            ? mono_class_get_method_from_name(g_clsPlayer, "Hit", 1) : nullptr;
+        return hit1;
+    }
+
+    bool ApplyMacroHit(const FireCtx& ctx, double errorDeg)
+    {
+        if (!ctx.ok || !ctx.inControl || ctx.paused || !ctx.planet || !std::isfinite(errorDeg) ||
+            !PrepareMacroInput(ctx)) return false;
+        MonoMethod* hit = ResolveHitMethod();
+        if (!hit) return false;
+        double target = ReadInst<double>(ctx.planet, g_offPTarget, 0.0);
+        double original = ReadInst<double>(ctx.planet, g_offPAngle, target);
+        void* ps = ReadInst<void*>(ctx.player, g_offPlayerPS, nullptr);
+        bool cw = ReadInst<bool>(ps, g_offPSCw, true);
+        *(double*)((char*)ctx.planet + g_offPAngle) = target + errorDeg * (cw ? 1.0 : -1.0)
+                                                    * 3.14159265358979323846 / 180.0;
+        bool isAuto = false;
+        // Mono passes Nullable<long> by pointer to its unboxed object. The new game
+        // overload accepts null here, which means "use the current input tick".
+        struct alignas(8) MonoNullableInt64
+        {
+            uint8_t hasValue = 0;
+            uint8_t padding[7] = {};
+            int64_t value = 0;
+        } hitTick;
+        void* args2[] = { &hitTick, &isAuto };
+        void* args1[] = { &isAuto };
+        MonoObject* exc = nullptr;
+        MonoObject* result = mono_runtime_invoke(
+            hit, ctx.player,
+            mono_class_get_method_from_name(g_clsPlayer, "Hit", 2) == hit ? args2 : args1,
+            &exc);
+        *(double*)((char*)ctx.planet + g_offPAngle) = original;
+        const bool applied = !exc && result &&
+            (*(bool*)mono_object_unbox(result) ||
+             ReadInst<int>(ctx.player, g_offPlayerTaps, 0) > ctx.tapsCompleted);
+        return applied;
+    }
+
+    bool ApplyAssistHit(const FireCtx& ctx, double frac, double jitter, double precision)
+    {
+        if (!ctx.ok || !ctx.inControl || ctx.paused || !ctx.planet) return false;
+        if (std::abs(frac) >= 1.5)
+        {
+            if (!PrepareMacroInput(ctx)) return false;
+            static MonoMethod* die = mono_class_get_method_from_name(g_clsPlayer, "Die", 4);
+            if (!die) return false;
+            bool overload = false, multipress = false, hitbox = false;
+            MonoString* message = mono_string_new(mono_domain_get(), "");
+            void* args[] = { &overload, &multipress, message, &hitbox };
+            MonoObject* exc = nullptr;
+            mono_runtime_invoke(die, ctx.player, args, &exc);
+            if (!exc) LogAssistHit(frac);
+            return !exc;
+        }
+        double counted = 0.0, perfect = 0.0, pure = 0.0;
+        if (!ReadNativeHitWindows(ctx, &counted, &perfect, &pure)) return false;
+        const double scale = std::clamp(precision, 0.0, 1.0);
+        double errorDeg = pure * std::min(0.8, std::abs(frac)) * scale;
+        if (std::abs(frac) >= 0.8)
+        {
+            if (counted <= perfect) return false;
+            errorDeg = perfect + (counted - perfect) * std::clamp(0.1 + scale * 0.4 + jitter * 0.2, 0.1, 0.9);
+        }
+        const bool applied = ApplyMacroHit(ctx, errorDeg * (frac < 0.0 ? -1.0 : 1.0));
+        if (applied) LogAssistHit(frac);
+        return applied;
     }
 
     bool ReadFireCtx(FireCtx* out)
@@ -1544,7 +1768,7 @@ namespace GameBridge
                 // 退出钩子尚未装好时周期性重投（幂等，装好后零开销）
                 if (!GameDetour::QuitHookSettled() && (tickCount % 140) == 0)
                     QueueMainThreadInit();
-                if (!g_monoDisabled && (tickCount % 10) == 0)
+                if (!g_monoDisabled && ((tickCount % 10) == 0 || Chart4K::IsNativeReadMode(Chart4K::ApiModeIndex())))
                     ReadStatusSafe();
             }
             // 开关应用（主线程执行；开启期间周期性重投，因为关卡加载会重置）
@@ -1553,6 +1777,9 @@ namespace GameBridge
                 QueueCheatApply();
             // 冰与火宏模式：输入钩子的安装/摘除只能在游戏主线程（mono_compile_method 约束）
             if (!GameDetour::InputHookSettled() && (tickCount % 20) == 0)
+                QueueMainThreadInit();
+            // 编辑器显示优化：LateUpdate 钩子同样只能在游戏主线程安装
+            if (!EditorDisplay::HookSettled() && (tickCount % 20) == 0)
                 QueueMainThreadInit();
             // 测试钩子：待自动载入关卡时周期投递主线程任务
             if (!g_levelTestDone.load(std::memory_order_relaxed) && (tickCount % 60) == 0)

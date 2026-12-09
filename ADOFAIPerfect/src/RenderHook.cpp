@@ -1,8 +1,10 @@
 #include "RenderHook.h"
+#include "MuseInput.h"
 #include "CheatState.h"
 #include "GameBridge.h"
 #include "GameRecorder.h"
 #include "StreamMode.h"
+#include "EditorDisplay.h"
 #include "Log.h"
 #include "Menu.h"
 
@@ -168,6 +170,15 @@ namespace RenderHook
         {
             GameBridge::MainThreadInitTask(); // 在游戏主线程（mono 托管线程）执行
             return 0;
+        }
+        if (msg == WM_KILLFOCUS) MuseInput::Reset();
+        if (msg == WM_KEYDOWN || msg == WM_KEYUP || msg == WM_SYSKEYDOWN || msg == WM_SYSKEYUP)
+        {
+            int key = (int)wp;
+            if (key == VK_SHIFT) key = (int)MapVirtualKeyW((UINT)((lp >> 16) & 0xff), MAPVK_VSC_TO_VK_EX);
+            if (key == VK_CONTROL) key = (lp & (1 << 24)) ? VK_RCONTROL : VK_LCONTROL;
+            if (key == VK_MENU) key = (lp & (1 << 24)) ? VK_RMENU : VK_LMENU;
+            MuseInput::OnKey(key, msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN);
         }
 
         if (g_imguiReady.load(std::memory_order_relaxed))
@@ -713,7 +724,8 @@ namespace RenderHook
         g_cmdList12->ResourceBarrier(1, &barrier);
 
         // 缩略图：趁后缓冲还是"游戏本帧画面"（未叠加 UI）先拷走
-        if (g_capWanted.load(std::memory_order_relaxed) && EnsureCapture12(sc3) && g_capTex12)
+        const bool recordFrame = g_recWanted.load(std::memory_order_relaxed) && GameRecorder::ShouldCapture();
+        if ((g_capWanted.load(std::memory_order_relaxed) || recordFrame) && EnsureCapture12(sc3) && g_capTex12)
         {
             D3D12_RESOURCE_BARRIER cb = {};
             cb.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
@@ -729,7 +741,7 @@ namespace RenderHook
         }
 
         // 录制：capture 贴图 → READBACK 缓冲（下一轮的 fence 之后再 Map）
-        if (g_recWanted.load(std::memory_order_relaxed) && g_capTex12 &&
+        if (recordFrame && g_capTex12 &&
             EnsureRecBuf12(fc, g_capTex12))
         {
             D3D12_RESOURCE_BARRIER rb = {};
@@ -743,7 +755,7 @@ namespace RenderHook
             dst.pResource = fc.recBuf;
             dst.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
             dst.PlacedFootprint.Offset = 0;
-            dst.PlacedFootprint.Footprint.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+            dst.PlacedFootprint.Footprint.Format = g_capTex12->GetDesc().Format;
             dst.PlacedFootprint.Footprint.Width = fc.recW;
             dst.PlacedFootprint.Footprint.Height = fc.recH;
             dst.PlacedFootprint.Footprint.Depth = 1;
@@ -771,6 +783,7 @@ namespace RenderHook
         ImGui_ImplDX12_NewFrame();
         ImGui_ImplWin32_NewFrame();
         ImGui::NewFrame();
+        EditorDisplay::DrawOverlay();
         StreamMode::BeginFrame();
         Menu::Draw();
         ImGui::Render();
@@ -807,10 +820,11 @@ namespace RenderHook
     // GPU 此时已完成该拷贝 —— 渲染线程零等待，读不到就丢这一帧。
     static ID3D11Texture2D* g_stage11[3] = {};
     static int g_stageW11 = 0, g_stageH11 = 0, g_stageIdx11 = 0;
+    static bool g_stageValid11[3] = {};
 
     static void RecordFrameDX11(ID3D11Texture2D* back)
     {
-        if (!g_ctx11 || !g_dev11 || !back || !GameRecorder::Active())
+        if (!g_ctx11 || !g_dev11 || !back || !GameRecorder::ShouldCapture())
             return;
         D3D11_TEXTURE2D_DESC d{};
         back->GetDesc(&d);
@@ -854,17 +868,21 @@ namespace RenderHook
             g_stageW11 = (int)d.Width;
             g_stageH11 = (int)d.Height;
             g_stageIdx11 = 0;
+            for (int slot = 0; slot < 3; slot++) g_stageValid11[slot] = false;
             Log::Printf("[rec] DX11 staging ring %dx%d", g_stageW11, g_stageH11);
         }
         const int i = g_stageIdx11;
         g_stageIdx11 = (g_stageIdx11 + 1) % 3;
         g_ctx11->CopyResource(g_stage11[i], back);
+        g_stageValid11[i] = true;
         const int r = (i + 1) % 3;
+        if (!g_stageValid11[r]) return;
         D3D11_MAPPED_SUBRESOURCE m{};
         if (g_ctx11->Map(g_stage11[r], 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &m) == S_OK)
         {
             GameRecorder::PushPixels(m.pData, g_stageW11, g_stageH11, (int)m.RowPitch, swapRB);
             g_ctx11->Unmap(g_stage11[r], 0);
+            g_stageValid11[r] = false;
             static bool s_pushLogged = false;
             if (!s_pushLogged)
             {
@@ -917,10 +935,15 @@ namespace RenderHook
                 back->Release();
             }
         }
+        else
+        {
+            for (int slot = 0; slot < 3; slot++) g_stageValid11[slot] = false;
+        }
 
         ImGui_ImplDX11_NewFrame();
         ImGui_ImplWin32_NewFrame();
         ImGui::NewFrame();
+        EditorDisplay::DrawOverlay();
         StreamMode::BeginFrame();
         Menu::Draw();
         ImGui::Render();
@@ -1207,6 +1230,7 @@ namespace RenderHook
     // ============ 卸载（worker 线程调用，渲染线程已因 ExitRequested 早退） ============
     void Shutdown()
     {
+        GameRecorder::Shutdown();
         if (!g_hooksInstalled)
             return;
 
@@ -1316,9 +1340,22 @@ namespace RenderHook
         IWICBitmapFrameDecode* frame = nullptr;
         IWICFormatConverter* conv = nullptr;
         bool ok = false;
+        const int pathLength = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, nullptr, 0);
+        std::wstring widePath;
+        if (pathLength > 0)
+        {
+            widePath.resize(pathLength);
+            MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, widePath.data(), pathLength);
+        }
+        else
+        {
+            const int ansiLength = MultiByteToWideChar(CP_ACP, 0, path, -1, nullptr, 0);
+            widePath.resize(ansiLength);
+            MultiByteToWideChar(CP_ACP, 0, path, -1, widePath.data(), ansiLength);
+        }
         if (SUCCEEDED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER,
                                        IID_PPV_ARGS(&wic))) &&
-            SUCCEEDED(wic->CreateDecoderFromFilename(std::wstring(path, path + strlen(path)).c_str(),
+            SUCCEEDED(wic->CreateDecoderFromFilename(widePath.c_str(),
                                                      nullptr, GENERIC_READ, WICDecodeMetadataCacheOnDemand,
                                                      &dec)) &&
             SUCCEEDED(dec->GetFrame(0, &frame)) &&

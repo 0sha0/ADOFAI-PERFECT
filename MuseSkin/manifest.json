@@ -1,0 +1,108 @@
+{
+  "character": "char_9_amiya",
+  "spineVersion": "3.8.99",
+  "meshFormat": "MSH1",
+  "sampleRate": 60,
+  "sources": [
+    {
+      "bundle": "char_9_amiya_battle_assets_all_34fd152c6c9756395d788a2c4827d32d.bundle",
+      "sha256": "a04be7e30003be0c93237445ad56b32d51ebd1c6a2ad2054a3fa60f7e1e29a92"
+    },
+    {
+      "bundle": "gamescene_01_assets_all_82f37273ab66c5ebbf35600bd2f58232.bundle",
+      "sha256": "5d5c76386f8a2632c57ae91507184574eb56a7099429e392e6f44f4cb7e42075"
+    }
+  ],
+  "models": {
+    "amiya": {
+      "source": "char_9_amiya",
+      "animations": [
+        "run",
+        "road_hit_perfect_1",
+        "road_hit_perfect_2",
+        "road_hit_perfect_3",
+        "road_hit_perfect_4",
+        "air_hit_perfect_1",
+        "air_hit_perfect_2",
+        "air_hit_perfect_3",
+        "air_hit_perfect_4",
+        "road_hit_great_1",
+        "road_hit_great_2",
+        "road_hit_great_3",
+        "air_hit_great_1",
+        "air_hit_great_2",
+        "air_hit_great_3",
+        "double_hit_1",
+        "double_hit_2",
+        "press",
+        "up_press_hit",
+        "down_press_hit",
+        "road_hit_miss",
+        "hurt"
+      ]
+    },
+    "ground": {
+      "source": "0111_road",
+      "animations": [
+        "in_nor_33",
+        "in_up_23",
+        "in_down_23",
+        "out_p",
+        "out_g",
+        "standby"
+      ]
+    },
+    "air": {
+      "source": "0111_air",
+      "animations": [
+        "in_nor_33",
+        "in_up_23",
+        "in_down_23",
+        "out_p",
+        "out_g",
+        "standby"
+      ]
+    },
+    "double": {
+      "source": "0111_air_double",
+      "animations": [
+        "in_nor_33",
+        "in_up_23",
+        "in_down_23",
+        "out_p",
+        "out_g",
+        "standby"
+      ]
+    }
+  },
+  "files": {
+    "air.mesh": {
+      "bytes": 146764,
+      "sha256": "44be1d5ec2838ec4c625d5ee5299f52c759053b26a8e179f122ba30f00d6a220"
+    },
+    "amiya.mesh": {
+      "bytes": 20894990,
+      "sha256": "52656fb4b67b98170e9d864ffca75f36755c3504f283bff4804de93dc96972ee"
+    },
+    "amiya.png": {
+      "bytes": 504174,
+      "sha256": "e583ef679d07db63fbaf8aaa610ca7e82919943ee78f3b72acc360e2721a16f3"
+    },
+    "double.mesh": {
+      "bytes": 146764,
+      "sha256": "dbe1ea9aae6436b7f816109cd694309fec1bb28511c83fdee498a0b2bac0a9ac"
+    },
+    "double.png": {
+      "bytes": 11930,
+      "sha256": "7b95117d30cbd2c458b6f010b12f5b7aa8847f46926c78d8046c72c71864c957"
+    },
+    "enemies.png": {
+      "bytes": 547019,
+      "sha256": "a68ab4e5c2d2a46a1f6fc37748479c418ac18191eff479be0cf7a7448b108489"
+    },
+    "ground.mesh": {
+      "bytes": 146388,
+      "sha256": "77b857b57ed898076716a2d96b81da2f9f9f36c5ca53f7e744f43d0f5773380b"
+    }
+  }
+}

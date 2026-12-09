@@ -47,8 +47,6 @@ namespace GameBridge
     void TickCheatsFast();
     void MainThreadInitTask();   // 仅在游戏主线程调用！
     void SetMainThreadPoster(void (*fn)()); // RenderHook 注入投递函数
-    // 通用主线程任务（在主线程、mono 托管线程上执行；ctx 由调用方负责生命周期）
-    void QueueMainThreadWork(void (*fn)(void*), void* ctx);
     void* GetControllerInstance(); // 已发现的 scrController 实例（未发现返回 nullptr）
 
     // 实时判定角度（7ms 快循环采样，渲染线程无锁读取）：
@@ -77,6 +75,17 @@ namespace GameBridge
         bool   paused = false;
           bool   hasNext = false;        // currfloor.nextfloor != null（最后一砖不再代打）
           void*  player = nullptr;       // scrPlayer 实例（= playerManager.players[0]）
+        void*  planet = nullptr;
+        void*  controller = nullptr;
+        void*  stateMachine = nullptr;
+        void*  nextFloor = nullptr;
+        void*  conductor = nullptr;
+        bool   nextMidSpin = false;
+        bool   nextAuto = false;
+        double nextTime = 0.0;
+        double nextPitchTime = 0.0;
+        int    tapsCompleted = 0;
+        int    nextTapsNeeded = 1;
           int    state = -1;             // scrController.currentState（1=Start 2=Countdown 4=PlayerControl）
           int    floorIndex = -1;        // scrFloor.seqID（-1 = 读不到）
         int    holdLength = -1;        // scrFloor.holdLength（> -1 = 长条块）
@@ -87,6 +96,10 @@ namespace GameBridge
         double crotchet = 0.0;         // scrConductor.crotchetAtStart（秒/拍；BPM 折算）
     };
     bool ReadFireCtx(FireCtx* out);
+    bool PrepareMacroInput(const FireCtx& ctx);
+    bool ReadNativeHitWindows(const FireCtx& ctx, double* counted, double* perfect, double* pure);
+    bool ApplyMacroHit(const FireCtx& ctx, double errorDeg);
+    bool ApplyAssistHit(const FireCtx& ctx, double frac, double jitter, double precision = 1.0);
     // 跳过"按任意键开始"等待（写 scrController.levelWasSkipped；仅托管主线程调用）
     bool SetLevelWasSkipped(bool on);
 

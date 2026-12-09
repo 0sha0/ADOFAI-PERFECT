@@ -1,0 +1,50 @@
+[
+  {
+    "name": "in_down_23",
+    "duration": 1.2000000476837158
+  },
+  {
+    "name": "in_down_26",
+    "duration": 1.3666666746139526
+  },
+  {
+    "name": "in_down_30",
+    "duration": 1.6333333253860474
+  },
+  {
+    "name": "in_nor_33",
+    "duration": 2
+  },
+  {
+    "name": "in_nor_38",
+    "duration": 2
+  },
+  {
+    "name": "in_nor_44",
+    "duration": 2.0999999046325684
+  },
+  {
+    "name": "in_up_23",
+    "duration": 1.2000000476837158
+  },
+  {
+    "name": "in_up_26",
+    "duration": 1.3666666746139526
+  },
+  {
+    "name": "in_up_30",
+    "duration": 1.600000023841858
+  },
+  {
+    "name": "out_g",
+    "duration": 0.5666666626930237
+  },
+  {
+    "name": "out_p",
+    "duration": 0.6666666865348816
+  },
+  {
+    "name": "standby",
+    "duration": 1
+  }
+]

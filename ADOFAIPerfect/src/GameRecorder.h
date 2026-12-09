@@ -10,8 +10,11 @@
 namespace GameRecorder
 {
     bool Start(const char* dir, int fps, int mbps);   // 开始录制（首帧到达时创建编码器）
-    void Stop();                                      // 结束录制并写完 MP4 尾部
+    void Stop();                                      // 请求后台结束录制并写完 MP4 尾部
     bool Active();
+    bool Busy();
+    bool ShouldCapture();
+    void Shutdown();
     void PushPixels(const void* data, int w, int h, int stride);   // BGRA 顶行优先
     // swapRB=true：来源是 DXGI R8G8B8A8（RGBA），编码线程写入时交换 R/B
     void PushPixels(const void* data, int w, int h, int stride, bool swapRB);

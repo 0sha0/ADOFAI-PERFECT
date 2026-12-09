@@ -17,6 +17,8 @@
 #include "MonoApi.h"
 #include "GameBridge.h"
 #include "GameDetour.h"
+#include "EditorDisplay.h"
+#include "InputRecord.h"
 #include "RenderHook.h"
 
 #include <windows.h>
@@ -70,6 +72,7 @@ static void CleanupAndUnload()
 
     // 2) 还原游戏状态（恢复 noFail / RDC.auto 原值）
     GameBridge::Restore();
+    InputRecord::Shutdown();
 
     // 2.5) 摘除 Application.Quit 钩子：trampoline 位于本模块内，FreeLibrary
     //      之前必须还原，否则游戏下一次退出会跳进已卸载的内存。
@@ -93,6 +96,17 @@ static void CleanupAndUnload()
     }
     if (!GameDetour::InputHookDetached())
         Log::Printf("[Main] input-hook detach timed out - game thread not pumping");
+
+    // 2.7) 摘除编辑器装饰列表 LateUpdate 钩子。trampoline 同样位于本模块，
+    //      且必须在 RenderHook::Shutdown / FreeLibrary 之前完成。
+    EditorDisplay::RequestHookDetach();
+    for (int i = 0; i < 40 && !EditorDisplay::HookDetached(); i++)
+    {
+        GameBridge::QueueMainThreadInit();
+        Sleep(50);
+    }
+    if (!EditorDisplay::HookDetached())
+        Log::Printf("[Main] editor-display-hook detach timed out - game thread not pumping");
 
     // 3) 渲染侧完整清理：恢复 WndProc、ImGui 关闭、摘 DXGI 钩
     RenderHook::Shutdown();

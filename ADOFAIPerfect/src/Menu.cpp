@@ -3,14 +3,16 @@
 #include "GameBridge.h"
 #include "Chart4K.h"
 #include "ChartCore.h"
+#include "EditorDisplay.h"
 #include "GameDir.h"
+#include "InputRecord.h"
 #include "Lang.h"
 #include "Log.h"
 #include "RenderHook.h"
 #include "StreamMode.h"
 #include "UiKit.h"
-#include "ModManager.h"
-#include "ModLoader.h"
+#include "MuseSkin.h"
+#include "MuseInput.h"
 #include <cstring>
 #include <cstdlib>
 
@@ -42,17 +44,28 @@ namespace Menu
     static ImVec2 s_mainPos(60.f, 60.f);
     static ImVec2 s_dotPos(60.f, 60.f);
 
-    static const char* kAppVersion  = "2.2";
+    static const char* kAppVersion  = "4.0";
     static const char* kAppVideoUrl = "https://www.bilibili.com/video/BV115aQ6iEqJ/";
     static const char* kAppRepoUrl  = "https://github.com/0sha0/ADOFAI-PERFECT";
     static const int   kLogoResId   = 101;
 
     // ---- 侧边栏页 ----
-    enum { PG_BASIC = 0, PG_STATUS, PG_READ, PG_TRACK, PG_MISC, PG_MODMGR, PG_SET, PG_ABOUT, PG_N };
+    enum { PG_BASIC = 0, PG_STATUS, PG_READ, PG_TRACK, PG_MISC, PG_SET, PG_ABOUT, PG_N };
     // ---- 「一般轨道」子页 ----
-    enum { TR_4K = 0, TR_5K, TR_6K, TR_8K, TR_10K, TR_16K, TR_CATCH, TR_OSU, TR_N };
+    enum { TR_4K = 0, TR_5K, TR_6K, TR_8K, TR_10K, TR_16K, TR_CATCH, TR_OSU, TR_TAIKO, TR_LINE, TR_MUSE, TR_N };
     // ---- 「其他」子页 ----
-    enum { MI_MACRO = 0, MI_RECORD, MI_SKIN, MI_KV, MI_LIVE, MI_N };
+    enum
+    {
+        MI_MACRO = 0,
+        MI_RECORD,
+        MI_INPUTREC,
+        MI_REPLAY,
+        MI_SKIN,
+        MI_KV,
+        MI_LIVE,
+        MI_EDITOR,
+        MI_N
+    };
     // ---- 「设置」子页 ----
     enum { SE_MAIN = 0, SE_KV, SE_N };
 
@@ -81,7 +94,7 @@ namespace Menu
     // ============================================================
     enum NSId
     {
-        NS_BASIC, NS_STATUS, NS_READ, NS_TRACK, NS_MISC, NS_MODMGR, NS_SET, NS_ABOUT,
+        NS_BASIC, NS_STATUS, NS_READ, NS_TRACK, NS_MISC, NS_SET, NS_ABOUT,
         NS_FEATURES, NS_HUB_TRACK, NS_HUB_MISC, NS_GLOBAL,
         NS_TRACK_DESC, NS_MISC_DESC, NS_BACK, NS_OPEN,
         NS_CORE_DESC, NS_LIVE, NS_LIVE_DESC,
@@ -92,7 +105,10 @@ namespace Menu
         NS_MARV, NS_PERF, NS_GOOD, NS_MISS,
         NS_MODE_ON, NS_MODE_DESC, NS_UNLOAD_HINT, NS_VERSION,
         NS_NOTREADY, NS_PLAYING, NS_PAUSED, NS_IDLE, NS_LV,
-        NS_NODEATH_DESC, NS_AUTOCOMBO_DESC, NS_COLLAPSE, NS_SELECT, NS_N
+        NS_NODEATH_DESC, NS_AUTOCOMBO_DESC, NS_COLLAPSE, NS_SELECT,
+        NS_EDITOR_TITLE, NS_EDITOR_DESC, NS_EDITOR_ENABLE, NS_EDITOR_ENABLE_DESC,
+        NS_EDITOR_LEGEND, NS_EDITOR_MASK, NS_EDITOR_INSIDE, NS_EDITOR_OUTSIDE,
+        NS_EDITOR_NOTE, NS_N
     };
     static int NSI(int i)
     {
@@ -107,7 +123,6 @@ namespace Menu
             t[NS_READ]    = I18N::Register("辅助读谱", "輔助讀譜", "Sightread", "譜面補助", "Чтение");
             t[NS_TRACK]   = I18N::Register("一般轨道", "一般軌道", "Tracks", "通常トラック", "Дорожки");
             t[NS_MISC]    = I18N::Register("其他", "其他", "More", "その他", "Прочее");
-            t[NS_MODMGR]  = I18N::Register("MOD 管理器", "MOD 管理器", "Mod Manager", "MOD マネージャー", "Mod Manager");
             t[NS_SET]     = I18N::Register("设置", "設定", "Settings", "設定", "Настройки");
             t[NS_ABOUT]   = I18N::Register("关于", "關於", "About", "このアプリ", "О программе");
             t[NS_FEATURES]= I18N::Register("功能", "功能", "FEATURES", "機能", "ФУНКЦИИ");
@@ -119,11 +134,11 @@ namespace Menu
                                               "Convert an ADOFAI chart into the selected falling-note mode. Tune speed, offset, style and keys inside.",
                                               "ADOFAI譜面を選択モードの落下譜へ変換。中で速度・オフセット・スタイル・キーを調整できます。",
                                               "Преобразует чарт ADOFAI в падающий режим. Внутри — скорость, смещение, стиль и клавиши.");
-            t[NS_MISC_DESC] = I18N::Register("宏打歌 / 画面录制 / 皮肤管理。",
-                                             "巨集打歌 / 畫面錄影 / 面板管理。",
-                                             "Auto-play macro, screen recording and skin management.",
-                                             "マクロ演奏・画面録画・スキン管理。",
-                                             "Макрос, запись экрана и скины.");
+            t[NS_MISC_DESC] = I18N::Register("内存/真实键盘宏、画面录制、输入记录与记录谱回放、皮肤和编辑器显示优化。",
+                                             "內存/真實鍵盤巨集、畫面錄影、輸入記錄與記錄譜回放、面板和編輯器顯示最佳化。",
+                                             "Memory / real-key macros, video capture, input recording and record replay, skins and editor display.",
+                                             "メモリ/実キーマクロ・画面録画・入力記録とリプレイ・スキン・エディタ表示。",
+                                             "Макросы, запись экрана, запись/воспроизведение ввода, скины и редактор.");
             t[NS_BACK]    = I18N::Register("返回", "返回", "Back", "戻る", "Назад");
             t[NS_OPEN]    = I18N::Register("打开", "開啟", "Open", "開く", "Открыть");
             t[NS_CORE_DESC] = I18N::Register("游戏本体的两个总开关；立即生效，重开游戏后仍保留。",
@@ -200,6 +215,27 @@ namespace Menu
             t[NS_PAUSED]  = I18N::Register("已暂停", "已暫停", "Paused", "一時停止", "Пауза");
             t[NS_IDLE]    = I18N::Register("未开始", "未開始", "Idle", "待機", "Ожидание");
             t[NS_LV]      = I18N::Register("难度", "難度", "Level", "レベル", "Сложность");
+            t[NS_EDITOR_TITLE] = I18N::Register("编辑器显示优化", "編輯器顯示最佳化", "Editor display", "エディタ表示", "Отображение редактора");
+            t[NS_EDITOR_DESC] = I18N::Register("在编辑器左侧装饰列表中按遮罩类型给整行描边；不修改谱面事件，也不影响游戏行为。",
+                                               "在編輯器左側裝飾清單中依遮罩類型替整列描邊；不修改譜面事件，也不影響遊戲行為。",
+                                               "Outlines decoration rows by masking type in the editor. Chart data and gameplay are untouched.",
+                                               "エディタ左側の装飾一覧をマスク種別で縁取りします。譜面データやゲーム動作は変更しません。",
+                                               "Обводит строки декораций по типу маски. Данные чарта и игра не изменяются.");
+            t[NS_EDITOR_ENABLE] = I18N::Register("启用遮罩边缘标记", "啟用遮罩邊緣標記", "Mask edge markers", "マスク縁取りを有効化", "Метки масок");
+            t[NS_EDITOR_ENABLE_DESC] = I18N::Register("红色 = 隐藏并遮蔽，黄色 = 显示叠层，蓝色 = 隐藏叠层。",
+                                                      "紅色 = 隱藏並遮蔽，黃色 = 顯示疊層，藍色 = 隱藏疊層。",
+                                                      "Red = masked, yellow = visible inside mask, blue = visible outside mask.",
+                                                      "赤 = マスク、黄 = マスク内を表示、青 = マスク外を表示。",
+                                                      "Красный = маска, жёлтый = видно внутри, синий = видно снаружи.");
+            t[NS_EDITOR_LEGEND] = I18N::Register("颜色图例", "顏色圖例", "Color legend", "色の凡例", "Легенда");
+            t[NS_EDITOR_MASK] = I18N::Register("隐藏并遮蔽", "隱藏並遮蔽", "Mask", "マスク", "Маска");
+            t[NS_EDITOR_INSIDE] = I18N::Register("显示叠层", "顯示疊層", "Visible inside mask", "マスク内を表示", "Видно внутри маски");
+            t[NS_EDITOR_OUTSIDE] = I18N::Register("隐藏叠层", "隱藏疊層", "Visible outside mask", "マスク外を表示", "Видно снаружи маски");
+            t[NS_EDITOR_NOTE] = I18N::Register("进入关卡编辑器并打开左侧装饰栏后生效；编辑器播放模式或暂停菜单打开时自动隐藏。",
+                                               "進入關卡編輯器並開啟左側裝飾欄後生效；編輯器播放模式或暫停選單開啟時自動隱藏。",
+                                               "Applies in the editor's left decoration list; hidden during editor play mode or the pause menu.",
+                                               "エディタ左側の装飾一覧で有効。再生モードやポーズメニューでは非表示になります。",
+                                               "Работает в списке декораций редактора; скрывается в режиме игры и меню паузы.");
         }
         if (i < 0 || i >= NS_N) return -1;
         return t[i];
@@ -244,11 +280,16 @@ namespace Menu
         case 16: GoPage(PG_MISC, -1, MI_LIVE); break;      // 直播模式（独立页）
         case 17: GoPage(PG_TRACK, TR_8K); break;           // 8K
         case 18: GoPage(PG_TRACK, TR_OSU); break;          // OSU（戳泡泡）
-        case 15: GoPage(PG_MODMGR); break;
+        case 19: GoPage(PG_TRACK, TR_TAIKO); break;
+        case 20: GoPage(PG_TRACK, TR_LINE); break;
+        case 21: GoPage(PG_TRACK, TR_MUSE); break;
+        case 22: GoPage(PG_MISC, -1, MI_EDITOR); break;    // 编辑器显示优化
+        case 23: GoPage(PG_MISC, -1, MI_INPUTREC); break;  // 记录模式
+        case 24: GoPage(PG_MISC, -1, MI_REPLAY); break;    // 记录打模式
         default: break;
         }
     }
-    // ---------- 配置档案（保存 4K/5K/6K/10K + 键位 + KeyViewer + MOD 加载器） ----------
+    // ---------- 配置档案（保存轨道模式 + 键位 + KeyViewer + 全局设置） ----------
     static std::string ProfileDir()
     {
         std::string d = I18N::Prefs::Dir();
@@ -264,13 +305,13 @@ namespace Menu
         FILE* f = nullptr;
         if (fopen_s(&f, path.c_str(), "wb") != 0 || !f)
             return false;
-        fprintf(f, "# ADOFAI-PERFECT profile (modes / keys / keyviewer / mods)\n");
-        static const char* kKn[15] = { "en", "speed", "offset", "style", "judge", "uphide", "dnhide",
+        fprintf(f, "# ADOFAI-PERFECT profile (modes / keys / keyviewer / global settings)\n");
+        static const char* kKn[16] = { "en", "speed", "offset", "style", "judge", "uphide", "dnhide",
                                        "autooff", "autoplay", "macro", "pseudo2", "hardresist", "innerroll",
-                                       "catchkill", "catchplate" };
+                                       "catchkill", "catchplate", "lefthand" };
         for (int mi = 0; mi < Chart4K::kModeN; mi++)
         {
-            for (int w = 0; w < 15; w++)
+            for (int w = 0; w < 16; w++)
                 fprintf(f, "mode%d.%s=%d\n", mi, kKn[w], Chart4K::ModeSettingGet(mi, w));
             int n = Chart4K::ModeLaneCount(mi);
             for (int sl = 0; sl < n; sl++)
@@ -292,7 +333,13 @@ namespace Menu
         fprintf(f, "stream.read=%d\n",  StreamMode::SettingGet(3));
         fprintf(f, "stream.kv=%d\n",    StreamMode::SettingGet(4));
         fprintf(f, "rec.dir=%s\n", Chart4K::RecDirGet());
-        ModManager::ProfileWrite(f);
+        for (int lane = 0; lane < 2; lane++)
+        {
+            const auto keys = MuseInput::Keys(lane);
+            fprintf(f, "muse.keys%d.n=%zu\n", lane, keys.size());
+            for (size_t index = 0; index < keys.size(); index++)
+                fprintf(f, "muse.keys%d.%zu=%d\n", lane, index, keys[index]);
+        }
         fclose(f);
         return true;
     }
@@ -334,9 +381,9 @@ namespace Menu
         };
 
         int enMode[Chart4K::kModeN] = { 0, 0, 0, 0, 0 };
-        static const char* kKn[15] = { "en", "speed", "offset", "style", "judge", "uphide", "dnhide",
+        static const char* kKn[16] = { "en", "speed", "offset", "style", "judge", "uphide", "dnhide",
                                        "autooff", "autoplay", "macro", "pseudo2", "hardresist", "innerroll",
-                                       "catchkill", "catchplate" };
+                                       "catchkill", "catchplate", "lefthand" };
         for (int mi = 0; mi < Chart4K::kModeN; mi++)
         {
             int n = Chart4K::ModeLaneCount(mi);
@@ -347,7 +394,7 @@ namespace Menu
                 int vk = gi(key, 0);
                 if (vk > 0) Chart4K::ModeKeySet(mi, sl, vk);
             }
-            for (int w = 0; w < 15; w++)
+            for (int w = 0; w < 16; w++)
             {
                 char key[32];
                 snprintf(key, sizeof(key), "mode%d.%s", mi, kKn[w]);
@@ -377,6 +424,20 @@ namespace Menu
             }
         }
         // 模式互斥开关最后应用，避免中途互相覆盖
+        for (int lane = 0; lane < 2; lane++)
+        {
+            char key[48];
+            snprintf(key, sizeof(key), "muse.keys%d.n", lane);
+            const int count = gi(key, -1);
+            if (count < 0) continue;
+            std::vector<int> keys;
+            for (int index = 0; index < std::min(count, 256); index++)
+            {
+                snprintf(key, sizeof(key), "muse.keys%d.%d", lane, index);
+                keys.push_back(gi(key, 0));
+            }
+            MuseInput::SetKeys(lane, keys);
+        }
         for (int mi = 0; mi < Chart4K::kModeN; mi++)
             if (enMode[mi]) Chart4K::ModeSettingSet(mi, 0, 1);
         // 全量全局设置（辅助读谱 / 录制 / 小窗 / 特效 / 宏）
@@ -399,9 +460,6 @@ namespace Menu
                 if (v != -1000000) StreamMode::SettingSet(i, v);
             }
         }
-        // MOD 管理器：mod.dir / mod.state.<Id>
-        for (auto& p : kv) ModManager::ProfileReadKey(p.first, p.second);
-        ModManager::OnProfileApplied();   // 保存 prefs + 重扫 + 把开关同步进 Params.xml
         return true;
     }
 
@@ -751,12 +809,22 @@ namespace Menu
             { TR_16K,   "16K PAD",  "4 x 4 grid pad" },
             { TR_CATCH, "CATCH",    "rain - no lanes" },
             { TR_OSU,   "OSU",      "osu! standard - click the circles" },
+            { TR_TAIKO, "TAIKO",    nullptr },
+            { TR_LINE,  nullptr,    nullptr },
+            { TR_MUSE,  nullptr,    nullptr },
         };
         for (int i = 0; i < TR_N; i++)
         {
             char id[32];
             snprintf(id, sizeof(id), "##hub_tr%d", i);
-            if (CardAction(id, kItems[i].title, kItems[i].keys, 54.f, false, true))
+            const bool taiko = kItems[i].sub == TR_TAIKO;
+            const bool line = kItems[i].sub == TR_LINE;
+            const bool muse = kItems[i].sub == TR_MUSE;
+            const char* title = line ? Chart4K::DancingLineTitle() : (muse ? Chart4K::MuseDashTitle() :
+                (taiko ? Chart4K::TaikoPageTitle() : kItems[i].title));
+            const char* hint = line ? Chart4K::DancingLineHint() : (muse ? Chart4K::MuseDashHint() :
+                (taiko ? Chart4K::TaikoHubHint() : kItems[i].keys));
+            if (CardAction(id, title, hint, 54.f, false, true))
                 GoPage(PG_TRACK, kItems[i].sub);
             Space(7.f);
         }
@@ -774,6 +842,9 @@ namespace Menu
         case TR_CATCH: Chart4K::DrawCatchSettingsPage(); break;
         case TR_8K:    Chart4K::DrawSettings8KPage();    break;
         case TR_OSU:   Chart4K::DrawOsuSettingsPage();   break;
+        case TR_TAIKO: Chart4K::DrawTaikoSettingsPage(); break;
+        case TR_LINE: Chart4K::DrawNativeSettingsPage(Chart4K::kModeDancingLine); break;
+        case TR_MUSE: Chart4K::DrawNativeSettingsPage(Chart4K::kModeMuseDash); break;
         default: break;
         }
     }
@@ -833,7 +904,224 @@ namespace Menu
     }
 
     // ============================================================
-    //  其他（入口页 = 5 个 CardAction：宏模式 / 录制 / 皮肤 / 按键反馈 / 直播模式）
+    //  编辑器显示优化
+    // ============================================================
+    static void MaskLegendRow(const char* id, const char* label, const char* enumName,
+                              int maskingType)
+    {
+        const float h = 42.f;
+        float w = ImGui::GetContentRegionAvail().x;
+        if (w < 120.f) w = 120.f;
+        ImVec2 p = ImGui::GetCursorScreenPos();
+        ImGui::PushID(id);
+        ImGui::Dummy(ImVec2(w, h));
+        ImGui::PopID();
+
+        ImU32 color = EditorDisplay::MaskColor(maskingType);
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        ImVec2 p1(p.x + w, p.y + h);
+        dl->AddRectFilled(p, p1, A(color, 0.11f), 5.f);
+        dl->AddRect(p, p1, A(color, 0.48f), 5.f, 0, 1.f);
+        dl->AddRectFilled(ImVec2(p.x + 1.f, p.y + 6.f),
+                          ImVec2(p.x + 5.f, p.y + h - 6.f), color, 1.5f);
+        dl->AddText(ImVec2(p.x + 14.f, p.y + 5.f), color, label ? label : "");
+        dl->AddText(ImVec2(p.x + 14.f, p.y + 23.f), Th().textFaint,
+                    enumName ? enumName : "");
+    }
+
+    static void DrawEditorDisplayPage()
+    {
+        PageHeader(TT(NS_MISC), TT(NS_EDITOR_TITLE), false);
+
+        BeginCard("##editor_display_switch");
+        CardTitle(TT(NS_EDITOR_TITLE), nullptr);
+        CardHint(TT(NS_EDITOR_DESC));
+        Space(5.f);
+        {
+            bool enabled = EditorDisplay::Enabled();
+            if (CheckRow("##editor_mask_edges", TT(NS_EDITOR_ENABLE), &enabled,
+                         TT(NS_EDITOR_ENABLE_DESC)))
+                EditorDisplay::SetEnabled(enabled);
+        }
+        EndCard();
+        Space(9.f);
+
+        BeginCard("##editor_display_legend");
+        CardTitle(TT(NS_EDITOR_LEGEND), nullptr);
+        MaskLegendRow("##mask_legend_mask", TT(NS_EDITOR_MASK), "MaskingType.Mask", 1);
+        Space(4.f);
+        MaskLegendRow("##mask_legend_inside", TT(NS_EDITOR_INSIDE),
+                      "MaskingType.VisibleInsideMask", 2);
+        Space(4.f);
+        MaskLegendRow("##mask_legend_outside", TT(NS_EDITOR_OUTSIDE),
+                      "MaskingType.VisibleOutsideMask", 3);
+        Space(6.f);
+        CardHint(TT(NS_EDITOR_NOTE));
+        EndCard();
+    }
+
+    // ============================================================
+    //  记录模式 / 记录打模式
+    // ============================================================
+    static void DrawInputRecordPage()
+    {
+        static const int title = I18N::Register(
+            "记录模式", "記錄模式", "Input recorder", "入力記録", "Запись ввода");
+        static const int desc = I18N::Register(
+            "记录你按下的自定义键位、歌曲时刻和距最近音符的偏差。进入关卡自动开始，歌曲结束自动保存为 .adfr。",
+            "記錄你按下的自訂鍵位、歌曲時刻與距最近音符的偏差。進入關卡自動開始，歌曲結束自動存成 .adfr。",
+            "Records custom key presses, song time and timing offset from the nearest chart note. Starts in-level and saves .adfr at song end.",
+            "カスタムキー、曲時刻、最寄りノーツとのずれを記録し、曲終了時に .adfr へ保存します。",
+            "Записывает пользовательские клавиши, время песни и отклонение от ближайшей ноты; сохраняет .adfr по окончании.");
+        static const int keys = I18N::Register(
+            "记录键位", "記錄鍵位", "Recorded keys", "記録キー", "Записываемые клавиши");
+        static const int keyHint = I18N::Register(
+            "点击键位后按新键；Esc 取消。建议使用不参与游戏判定的键。",
+            "點擊鍵位後按新鍵；Esc 取消。建議使用不參與遊戲判定的鍵。",
+            "Click a slot and press a key; Esc cancels. Prefer keys that do not trigger gameplay.",
+            "スロットを押して新しいキーを入力。Esc で取消。ゲーム判定に使わないキーを推奨。",
+            "Нажмите слот и клавишу; Esc отменяет. Лучше использовать клавиши, не влияющие на игру.");
+        static const int saved = I18N::Register(
+            "最近文件", "最近檔案", "Latest file", "最新ファイル", "Последний файл");
+
+        PageHeader(TT(NS_MISC), I18N::Tr(title), false);
+
+        BeginCard("##inputrec_switch");
+        {
+            bool on = InputRecord::RecordingEnabled();
+            if (CardTitle(I18N::Tr(title), &on))
+                InputRecord::SetRecordingEnabled(on);
+            CardHint(I18N::Tr(desc));
+            Space(5.f);
+            const char* status = InputRecord::RecordStatus();
+            TextCol(InputRecord::RecordingActive() ? Th().good : Th().textDim,
+                    "%s", status ? status : "");
+            TextFaint("%d hits", InputRecord::RecordedEventCount());
+        }
+        EndCard();
+        Space(9.f);
+
+        BeginCard("##inputrec_keys");
+        CardTitle(I18N::Tr(keys), nullptr);
+        CardHint(I18N::Tr(keyHint));
+        Space(5.f);
+        InputRecord::DrawRecordKeyBinder("##inputrec_keys");
+        EndCard();
+        Space(9.f);
+
+        BeginCard("##inputrec_saved");
+        {
+            char path[256] = "records\\input";
+            const char* file = InputRecord::LastSavedFile();
+            if (file && file[0])
+                snprintf(path, sizeof(path), "%s", file);
+            TextDim("%s", I18N::Tr(saved));
+            TextWrapCol(Th().textFaint, "%s", path);
+        }
+        EndCard();
+    }
+
+    static void DrawReplayPage()
+    {
+        static const int title = I18N::Register(
+            "记录打模式", "記錄打模式", "Record replay", "記録リプレイ", "Воспроизведение");
+        static const int desc = I18N::Register(
+            "读取记录模式生成的 .adfr，进入关卡后按文件的真实按键时刻绘制独立转谱层。默认 10K，可自定义键位与下落时间。",
+            "讀取記錄模式產生的 .adfr，進入關卡後依檔案的真實按鍵時刻繪製獨立轉譜層。預設 10K，可自訂鍵位與落下時間。",
+            "Loads .adfr from Input recorder and draws a standalone falling layer using the recorded hit times. Defaults to 10K.",
+            "入力記録の .adfr を読み、記録した打鍵時刻で独立した落下レイヤーを描画します。既定は 10K。",
+            "Загружает .adfr и рисует отдельный падающий слой по записанным моментам нажатий. По умолчанию 10K.");
+        static const int pathHint = I18N::Register(
+            "记录文件路径", "記錄檔路徑", "Record file path", "記録ファイル", "Путь к записи");
+        static const int browse = I18N::Register(
+            "选择文件", "選擇檔案", "Browse", "ファイル選択", "Выбрать");
+        static const int reload = I18N::Register(
+            "重新读取", "重新讀取", "Reload", "再読み込み", "Обновить");
+        static const int lanes = I18N::Register(
+            "转谱层键数", "轉譜層鍵數", "Overlay lanes", "レイヤー鍵数", "Клавиш слоя");
+        static const int lead = I18N::Register(
+            "下落时间", "落下時間", "Fall time", "落下時間", "Время падения");
+        static const int keys = I18N::Register(
+            "转谱键位", "轉譜鍵位", "Overlay keys", "レイヤーキー", "Клавиши слоя");
+
+        PageHeader(TT(NS_MISC), I18N::Tr(title), false);
+        static char s_path[MAX_PATH * 2] = {};
+        static bool s_pathInit = false;
+        if (!s_pathInit)
+        {
+            s_pathInit = true;
+            snprintf(s_path, sizeof(s_path), "%s", InputRecord::ReplayPath());
+        }
+
+        BeginCard("##replay_switch");
+        {
+            bool on = InputRecord::ReplayEnabled();
+            if (CardTitle(I18N::Tr(title), &on))
+                InputRecord::SetReplayEnabled(on);
+            CardHint(I18N::Tr(desc));
+            Space(5.f);
+            TextCol(InputRecord::ReplayLoaded() ? Th().good : Th().textDim,
+                    "%s", InputRecord::ReplayStatus());
+            TextFaint("%d events", InputRecord::ReplayEventCount());
+        }
+        EndCard();
+        Space(9.f);
+
+        BeginCard("##replay_file");
+        CardTitle(I18N::Tr(pathHint), nullptr);
+        InputText("##replay_path", s_path, sizeof(s_path));
+        char picked[MAX_PATH * 2] = {};
+        if (ShellAsync::TakeFile(picked, sizeof(picked)))
+        {
+            snprintf(s_path, sizeof(s_path), "%s", picked);
+            InputRecord::SetReplayPath(s_path);
+            InputRecord::ReloadReplay();
+        }
+        Space(5.f);
+        const float gap = ImGui::GetStyle().ItemSpacing.x;
+        const float bw = (ImGui::GetContentRegionAvail().x - gap) * 0.5f;
+        if (Button("##replay_browse", I18N::Tr(browse), ImVec2(bw, 29.f)))
+            ShellAsync::PickFile(
+                L"ADOFAI input record (*.adfr)\0*.adfr\0All files (*.*)\0*.*\0\0",
+                L"Select .adfr record");
+        ImGui::SameLine();
+        if (Button("##replay_reload", I18N::Tr(reload), ImVec2(bw, 29.f), BTN_PRIMARY))
+        {
+            InputRecord::SetReplayPath(s_path);
+            InputRecord::ReloadReplay();
+        }
+        EndCard();
+        Space(9.f);
+
+        BeginCard("##replay_layout");
+        {
+            int n = InputRecord::ReplayLaneCount();
+            ImGui::TextUnformatted(I18N::Tr(lanes));
+            ImGui::SetNextItemWidth(-1.f);
+            if (ImGui::SliderInt("##replay_lanes", &n, 4, 16, "%dK"))
+                InputRecord::ReplayLaneCountSet(n);
+            int ms = InputRecord::ReplayLeadMs();
+            ImGui::TextUnformatted(I18N::Tr(lead));
+            ImGui::SetNextItemWidth(-1.f);
+            if (ImGui::SliderInt("##replay_lead", &ms, 800, 6000, "%d ms"))
+                InputRecord::ReplayLeadMsSet(ms);
+            float avg = 0.f;
+            int early = 0, late = 0;
+            InputRecord::ReplayStats(&avg, &early, &late);
+            if (InputRecord::ReplayLoaded())
+                TextFaint("Offset avg %+.1f ms   early %d%%   late %d%%", avg, early, late);
+        }
+        EndCard();
+        Space(9.f);
+
+        BeginCard("##replay_keys");
+        CardTitle(I18N::Tr(keys), nullptr);
+        InputRecord::DrawReplayKeyBinder("##replay_keys");
+        EndCard();
+    }
+
+    // ============================================================
+    //  其他（入口页 = 6 个 CardAction）
     // ============================================================
     static void DrawMiscHub()
     {
@@ -843,20 +1131,37 @@ namespace Menu
         EndCard();
         Space(9.f);
 
-        if (CardAction("##hub_mi0", I18N::Tr(I18N::TAB_MACRO), "auto-play macro", 54.f))
-            GoPage(PG_MISC, -1, MI_MACRO);
-        Space(7.f);
-        if (CardAction("##hub_mi1", I18N::Tr(I18N::TAB_RECORD), "screen recorder", 54.f))
-            GoPage(PG_MISC, -1, MI_RECORD);
-        Space(7.f);
-        if (CardAction("##hub_mi2", I18N::Tr(I18N::TAB_SKIN), "skin / .msp", 54.f))
-            GoPage(PG_MISC, -1, MI_SKIN);
-        Space(7.f);
-        if (CardAction("##hub_mi3", TT(NS_KV_TITLE), "KeyViewer overlay", 54.f))
-            GoPage(PG_MISC, -1, MI_KV);
-        Space(7.f);
-        if (CardAction("##hub_mi4", I18N::Tr(I18N::TAB_LIVE), "capture-proof overlay", 54.f))
-            GoPage(PG_MISC, -1, MI_LIVE);
+        static const int recTitle = I18N::Register(
+            "记录模式", "記錄模式", "Input recorder", "入力記録", "Запись ввода");
+        static const int replayTitle = I18N::Register(
+            "记录打模式", "記錄打模式", "Record replay", "記録リプレイ", "Воспроизведение");
+        struct MiscItem { int sub; const char* title; const char* hint; };
+        const MiscItem items[MI_N] = {
+            { MI_MACRO,    I18N::Tr(I18N::TAB_MACRO), "memory macro / real keyboard" },
+            { MI_RECORD,   I18N::Tr(I18N::TAB_RECORD), "video capture" },
+            { MI_INPUTREC, I18N::Tr(recTitle), "record physical keys + offset" },
+            { MI_REPLAY,   I18N::Tr(replayTitle), "play .adfr as 10K overlay" },
+            { MI_SKIN,     I18N::Tr(I18N::TAB_SKIN), "skin / .msp" },
+            { MI_KV,       TT(NS_KV_TITLE), "KeyViewer overlay" },
+            { MI_LIVE,     I18N::Tr(I18N::TAB_LIVE), "capture-proof overlay" },
+            { MI_EDITOR,   TT(NS_EDITOR_TITLE), "decoration mask markers" },
+        };
+        const float gap = ImGui::GetStyle().ItemSpacing.x;
+        const float colW = (ImGui::GetContentRegionAvail().x - gap) * 0.5f;
+        for (int i = 0; i < MI_N; i++)
+        {
+            char child[32];
+            snprintf(child, sizeof(child), "##misc_col%d", i);
+            ImGui::BeginChild(child, ImVec2(colW, 62.f), false,
+                              ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoBackground);
+            char id[32];
+            snprintf(id, sizeof(id), "##hub_mi%d", i);
+            if (CardAction(id, items[i].title, items[i].hint, 52.f))
+                GoPage(PG_MISC, -1, items[i].sub);
+            ImGui::EndChild();
+            if ((i & 1) == 0) ImGui::SameLine(0.f, gap);
+            else Space(5.f);
+        }
     }
 
     static void DrawMiscSub()
@@ -865,9 +1170,12 @@ namespace Menu
         {
         case MI_MACRO:  Chart4K::DrawMacroPage();             break;
         case MI_RECORD: Chart4K::DrawRecordPage();            break;
+        case MI_INPUTREC: DrawInputRecordPage();               break;
+        case MI_REPLAY: DrawReplayPage();                      break;
         case MI_SKIN:   DrawSkinPage();                       break;
         case MI_KV:     Chart4K::DrawKeyViewerSettingsPage(); break;
         case MI_LIVE:   DrawLivePage();                       break;
+        case MI_EDITOR: DrawEditorDisplayPage();              break;
         default: break;
         }
     }
@@ -1091,18 +1399,9 @@ namespace Menu
         {
             CardHint(I18N::Tr(I18N::ST_SKIN_CURRENT));
             Space(4.f);
-            const float sp = ImGui::GetStyle().ItemSpacing.x;
-            float bw = (ImGui::GetContentRegionAvail().x - sp * (Chart4K::kModeN - 1)) / (float)Chart4K::kModeN;
-            if (bw < 40.f) bw = 40.f;
-            for (int mi = 0; mi < Chart4K::kModeN; mi++)
-            {
-                if (mi) ImGui::SameLine();
-                char id[32];
-                snprintf(id, sizeof(id), "##skm%d", mi);
-                if (Button(id, Chart4K::ApiModeName(mi), ImVec2(bw, 26.f),
-                           s_skinSelMode == mi ? BTN_PRIMARY : BTN_NORMAL))
-                    s_skinSelMode = mi;
-            }
+            const char* labels[Chart4K::kModeN];
+            for (int mode = 0; mode < Chart4K::kModeN; mode++) labels[mode] = Chart4K::ApiModeName(mode);
+            ComboRow("##skin_mode", I18N::Tr(I18N::ST_SKIN_MODE), &s_skinSelMode, labels, Chart4K::kModeN);
             Space(4.f);
             if (s_skinSelMode == Chart4K::kModeCatch)
                 TextWrapCol(Th().textDim, "%s", I18N::Tr(I18N::LBL_CATCH_HINT));
@@ -1116,6 +1415,15 @@ namespace Menu
 
         // ---- 列表 ----
         const int selMode = s_skinSelMode;
+        if (Chart4K::IsNativeReadMode(selMode))
+        {
+            BeginCard("##taiko_skin");
+            CardTitle(Chart4K::ApiModeName(selMode), nullptr);
+            CardHint(selMode == Chart4K::kModeDancingLine ? Chart4K::DancingLineHint() :
+                (selMode == Chart4K::kModeMuseDash ? MuseSkin::StatusText() : Chart4K::TaikoHubHint()));
+            EndCard();
+            return;
+        }
         const int n = Chart4K::SkinCount();
         const char* active = Chart4K::SkinActiveForMode(selMode);
 
@@ -1309,7 +1617,6 @@ namespace Menu
         { PG_READ,   IC_EYE,   NS_READ   },
         { PG_TRACK,  IC_TRACK, NS_TRACK  },
         { PG_MISC,   IC_MORE,  NS_MISC   },
-        { PG_MODMGR, IC_MOD,   NS_MODMGR },
         { PG_SET,    IC_GEAR,  NS_SET    },
         { PG_ABOUT,  IC_INFO,  NS_ABOUT  },
     };
@@ -1386,6 +1693,9 @@ namespace Menu
         case TR_CATCH: return I18N::Tr(I18N::TAB_CATCH);
         case TR_8K:    return I18N::Tr(I18N::TAB_8K);
         case TR_OSU:   return I18N::Tr(I18N::TAB_OSU);
+        case TR_TAIKO: return Chart4K::TaikoPageTitle();
+        case TR_LINE: return Chart4K::DancingLineTitle();
+        case TR_MUSE: return Chart4K::MuseDashTitle();
         default:       return "";
         }
     }
@@ -1398,6 +1708,7 @@ namespace Menu
         case MI_SKIN:   return I18N::Tr(I18N::TAB_SKIN);
         case MI_KV:     return TT(NS_KV_TITLE);
         case MI_LIVE:   return I18N::Tr(I18N::TAB_LIVE);
+        case MI_EDITOR: return TT(NS_EDITOR_TITLE);
         default:        return "";
         }
     }
@@ -1434,7 +1745,8 @@ namespace Menu
             I18N::Tr(I18N::TAB_6K), I18N::Tr(I18N::TAB_8K),
             I18N::Tr(I18N::TAB_10K),
             I18N::Tr(I18N::TAB_16K), I18N::Tr(I18N::TAB_CATCH),
-            I18N::Tr(I18N::TAB_OSU)
+            I18N::Tr(I18N::TAB_OSU), Chart4K::TaikoPageTitle(),
+            Chart4K::DancingLineTitle(), Chart4K::MuseDashTitle()
         };
         // 右缘顶到最小化按钮（W-38）再留 8px 间隙
         const float avail = (ImGui::GetWindowSize().x - 46.f) - s_subX;
@@ -1468,7 +1780,8 @@ namespace Menu
     {
         const char* kL[MI_N + 1] = {
             TT(NS_SELECT), I18N::Tr(I18N::TAB_MACRO), I18N::Tr(I18N::TAB_RECORD),
-            I18N::Tr(I18N::TAB_SKIN), TT(NS_KV_TITLE), I18N::Tr(I18N::TAB_LIVE)
+            I18N::Tr(I18N::TAB_SKIN), TT(NS_KV_TITLE), I18N::Tr(I18N::TAB_LIVE),
+            TT(NS_EDITOR_TITLE)
         };
         const float avail = (ImGui::GetWindowSize().x - 46.f) - s_subX;
         if (avail < 70.f) return;
@@ -1518,9 +1831,6 @@ namespace Menu
         case PG_MISC:
             if (s_subMI < 0) DrawMiscHub();
             else             DrawMiscSub();
-            break;
-        case PG_MODMGR:
-            ModManager::DrawPage();
             break;
         case PG_SET:
             DrawSettingsPage();
@@ -1638,9 +1948,6 @@ namespace Menu
         ImGui::End();
         ImGui::PopStyleVar(2);
 
-        // ---- MOD 管理器模态层（删除确认 / MOD 设置）----
-        //   必须在主窗口 End() 之后调用：它是独立的顶层窗口（自带标题栏 + X）。
-        ModManager::DrawModal();
     }    // ============================================================
     //  折叠后的小圆点
     // ============================================================
@@ -1703,15 +2010,12 @@ namespace Menu
         ApplyGlobalStyle();   // 每帧幂等：圆角 / 间距 / 半透明（UiKit 统一风格）
         S_PageFromEnv();      // 调试钩子：只读一次环境变量
 
+        InputRecord::TickAndDrawOverlay();
         Chart4K::DrawPlayfield();        // 4K/5K/6K/10K/16K/CATCH 谱面（独立透明窗口）
         Chart4K::DrawReadOverlay();      // 辅助读谱（无轨）独立窗口
         Chart4K::DrawKeyViewerOverlay(); // KeyViewer 按键反馈叠加层
 
-        // 自研 UMM 兼容加载器：每帧（节流）驱动一次。即使菜单隐藏也要跑，
-        // 这样“MOD 加载 / 状态轮询”始终在后台推进。
-        ModLoader::Tick();
-
-        // 直播模式水印：画在游戏画面上（观众可见），即使菜单隐藏也保留
+        // 模式水印：画在游戏画面上（观众可见），即使菜单隐藏也保留
         StreamMode::DrawWatermark();
 
         if (!CheatState::MenuVisible.load(std::memory_order_relaxed))
